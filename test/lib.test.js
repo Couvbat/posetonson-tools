@@ -1,0 +1,395 @@
+// node --test test/
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../pose-ton-son-tools.user.js');
+
+test('subscriber cells cut on the half degree', () => {
+  assert.equal(L.subCell(44.08, 7.46).x, 14);
+  assert.equal(L.subCell(44.08, 7.54).x, 15);
+  assert.equal(L.subCell(44.08, 6.58).y, 88);
+  // The 3x3 window of a spot at 7.46° E reaches 6.5° E, one at 7.54° E does not.
+  assert.ok(L.subWindow(44.08, 7.46).w <= 6.5);
+  assert.ok(L.subWindow(44.08, 7.54).w > 6.99);
+});
+
+test('weather zones match the ids the API returns', () => {
+  assert.equal(L.wxZone(44.1, 6.4).id, '67_0');
+  assert.equal(L.wxZone(49, 6.4).id, '69_0');
+  assert.equal(L.wxZone(10, -10).sector, 23);
+});
+
+test('village factor and verdict', () => {
+  assert.equal(L.villeFactor(0), 1);
+  assert.equal(L.villeFactor(15), 0.5);
+  assert.equal(L.villeFactor(40), 0.15);
+  assert.equal(L.verdictOf(599), 'exposed');
+  assert.equal(L.verdictOf(600), 'risky');
+  assert.equal(L.verdictOf(1000), 'isolated');
+});
+
+test('distances', () => {
+  const d = L.distM({ lat: 44, lng: 6 }, { lat: 44, lng: 6.01 });
+  assert.ok(Math.abs(d - 801) < 5, String(d));
+  const s = L.segDistM({ lat: 44.001, lng: 6.005 }, { lat: 44, lng: 6 }, { lat: 44, lng: 6.01 });
+  assert.ok(Math.abs(s - 110.6) < 2, String(s));
+});
+
+test('config diff', () => {
+  const a = L.flatten({ game: { 'player.moveCost': 150, x: 1 } });
+  const b = L.flatten({ game: { 'player.moveCost': 1500, y: 2 } });
+  assert.deepEqual(L.diffConfig(a, b).map((c) => c.k), ['game.player.moveCost', 'game.x', 'game.y']);
+});
+
+test('nearest by rings matches the exhaustive search', () => {
+  let seed = 3; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const idx = L.makeIndex(500, 44);
+  const pts = [];
+  for (let i = 0; i < 400; i++) { const p = { lat: 44 + rnd() * 0.1, lng: 6 + rnd() * 0.15 }; pts.push(p); idx.add(p.lat, p.lng, p); }
+  for (let k = 0; k < 300; k++) {
+    const q = { lat: 46.98 + rnd() * 0.14, lng: 1.97 + rnd() * 0.21 };
+    const brute = Math.min(...pts.map((p) => L.distM(q, p)));
+    const got = idx.nearestM(q, 3000);
+    assert.equal(got, brute <= 3000 ? brute : Infinity);
+  }
+  assert.equal(L.makeIndex(500, 44).nearestM({ lat: 44, lng: 6 }, 3000), Infinity);
+});
+
+// ---------------------------------------------------------------- spot grid
+
+// A tile at Bourges's latitude, with a hamlet in its south-west, a track
+// along its south, a footpath along its north, a village to the east and a
+// lake in its middle (with an island).
+const T = { ty: Math.floor(44 / 0.25), tx: Math.floor(6.25 / 0.25) };
+function sampleData() {
+  const b = L.tileBox(T.ty, T.tx);
+  const buildings = [];
+  for (let i = 0; i < 20; i++) buildings.push({ lat: b.s + 0.02 + i * 1e-4, lng: b.w + 0.02 });
+  const roads = [
+    { type: 'track', pts: [{ lat: b.s + 0.01, lng: b.w - 0.01 }, { lat: b.s + 0.01, lng: b.e + 0.01 }] },
+    { type: 'path', pts: [{ lat: b.n - 0.01, lng: b.w - 0.01 }, { lat: b.n - 0.01, lng: b.e + 0.01 }] },
+  ];
+  const places = [{ name: 'Est', place: 'village', lat: b.s + 0.1, lng: b.e + 0.05 }, { name: 'Loin', place: 'village', lat: b.n + 2, lng: b.w }];
+  const sq = (s, w, n, e) => [{ lat: s, lng: w }, { lat: s, lng: e }, { lat: n, lng: e }, { lat: n, lng: w }];
+  const lake = L.polyOf([sq(b.s + 0.1, b.w + 0.1, b.s + 0.15, b.w + 0.15), sq(b.s + 0.12, b.w + 0.12, b.s + 0.13, b.w + 0.13)]);
+  return { buildings, roads, places, water: [lake] };
+}
+
+test('tiles cover a box and pad by what the cells look for', () => {
+  const ts = L.tilesIn({ s: 44.1, n: 44.4, w: 6.1, e: 6.6 });
+  assert.equal(ts.length, 2 * 3);
+  assert.deepEqual(L.tileOf(44.1, 6.1), { ty: 176, tx: 24 });
+  assert.deepEqual(L.tileOf(-0.1, -0.1), { ty: -1, tx: -1 });
+  const p = L.tilePad(176);
+  assert.ok(p.building.lat > 2540 / 110574 && p.building.lng > p.building.lat);
+});
+
+test('a tile measures buildings, access, water and the village', () => {
+  const t = L.computeTile(sampleData(), T.ty, T.tx);
+  const b = L.tileBox(T.ty, T.tx), N = L.GRID.N, C = L.GRID.CELL_DEG;
+  const at = (lat, lng) => L.tileCell(t, Math.floor((lat - b.s) / C) * N + Math.floor((lng - b.w) / C));
+  // Next to the hamlet, and far from it.
+  const near = at(b.s + 0.021, b.w + 0.021);
+  assert.ok(near.buildingM != null && near.buildingM < 150, JSON.stringify(near));
+  assert.equal(at(b.s + 0.2, b.e - 0.01).buildingM, null);
+  // Access: the track on the south, the path on the north, nothing between.
+  assert.equal(at(b.s + 0.011, b.w + 0.1).access, 'road');
+  assert.equal(at(b.n - 0.011, b.w + 0.1).access, 'path');
+  assert.equal(at(b.s + 0.08, b.w + 0.05).access, 'none');
+  // The lake is water, its island is not.
+  assert.equal(at(b.s + 0.105, b.w + 0.105).water, true);
+  assert.equal(at(b.s + 0.125, b.w + 0.125).water, false);
+  assert.equal(at(b.s + 0.2, b.w + 0.2).water, false);
+  // The village, to a fifth of a km.
+  const c = at(b.s + 0.1, b.e - 0.001);
+  assert.equal(c.village, 'Est');
+  assert.ok(Math.abs(c.villageKm - L.distM(c, { lat: b.s + 0.1, lng: b.e + 0.05 }) / 1000) <= 0.11);
+  assert.deepEqual(t.places.map((p) => p[0]), ['Est']);
+});
+
+test('a tile survives its binary form', () => {
+  const t = L.computeTile(sampleData(), T.ty, T.tx, { at: 1765899960000 });
+  const back = L.decodeTile(L.encodeTile(t));
+  assert.deepEqual([back.ty, back.tx, back.n, back.at], [t.ty, t.tx, t.n, 1765899960000]);
+  assert.deepEqual(back.bld, t.bld);
+  assert.deepEqual(back.flags, t.flags);
+  assert.deepEqual(back.vkm, t.vkm);
+  assert.deepEqual(back.vil, t.vil);
+  assert.deepEqual(back.places, t.places);
+  assert.throws(() => L.decodeTile(new Uint8Array(40)), /grille/);
+});
+
+test('without land, everything is sea; with it, only what it leaves out', () => {
+  const b = L.tileBox(T.ty, T.tx);
+  const half = L.polyOf([[{ lat: b.s - 1, lng: b.w - 1 }, { lat: b.s - 1, lng: b.w + 0.125 }, { lat: b.n + 1, lng: b.w + 0.125 }, { lat: b.n + 1, lng: b.w - 1 }]]);
+  const t = L.computeTile(Object.assign(sampleData(), { land: [half] }), T.ty, T.tx);
+  const N = L.GRID.N;
+  assert.equal(t.flags[100 * N + 10] & 4, 0);
+  assert.equal(t.flags[100 * N + 190] & 4, 4);
+});
+
+test('overpass parsing: places, buildings, roads and paths, lakes in pieces', () => {
+  const out = L.parseOverpass({ elements: [
+    { type: 'node', lat: 1, lon: 2, tags: { place: 'village', name: 'A' } },
+    { type: 'way', center: { lat: 3, lon: 4 }, tags: { building: 'yes' } },
+    { type: 'node', lat: 5, lon: 6, tags: { building: 'house' } },
+    { type: 'way', geometry: [{ lat: 1, lon: 1 }, { lat: 1, lon: 2 }], tags: { highway: 'track' } },
+    { type: 'way', geometry: [{ lat: 1, lon: 1 }, { lat: 2, lon: 2 }], tags: { highway: 'footway' } },
+    { type: 'relation', tags: { natural: 'water' }, members: [
+      { role: 'outer', geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 1 }, { lat: 1, lon: 1 }] },
+      { role: 'outer', geometry: [{ lat: 1, lon: 1 }, { lat: 1, lon: 0 }, { lat: 0, lon: 0 }] },
+    ] },
+  ] });
+  assert.equal(out.places.length, 1);
+  assert.equal(out.buildings.length, 2);
+  assert.deepEqual(out.roads.map((r) => L.accessClass(r.type)), [2, 1]);
+  assert.equal(out.water.length, 1);
+  assert.equal(out.water[0].rings.length, 1);
+});
+
+test('lake pieces are joined into rings', () => {
+  const r = L.joinRings([
+    [{ lat: 0, lng: 0 }, { lat: 0, lng: 1 }],
+    [{ lat: 1, lng: 1 }, { lat: 0, lng: 1 }],
+    [{ lat: 1, lng: 1 }, { lat: 1, lng: 0 }, { lat: 0, lng: 0 }],
+  ]);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].length, 5);
+});
+
+test('the game\'s rules: carry, neighbour, verdict and public', () => {
+  const r = L.spotRules({ 'party.neighbourDb': 90 });
+  assert.ok(Math.abs(L.carryM(130, r) - 1000) < 1e-6);
+  assert.ok(Math.abs(L.carryM(136, r) - 1995) < 1);
+  // A building at 1 200 m: isolated; heard by a 130 dB wall? No (1 000 m). By 136 dB? Yes.
+  const cell = { lat: 44, lng: 6, buildingM: 1200, access: 'road', water: false, villageKm: 15 };
+  assert.equal(L.judgeCell(cell, r, 130).complaint, false);
+  const loud = L.judgeCell(cell, r, 136);
+  assert.equal(loud.complaint, true);
+  assert.equal(loud.verdict, 'isolated');
+  assert.equal(loud.risk, 1.5); // thresholds moved out to 1 197 / 1 995 m
+  assert.equal(loud.publicF, 0.5);
+  // No building within 1 500 m: the village is the neighbour, at 1 500 m at least.
+  const empty = L.judgeCell({ lat: 44, lng: 6, buildingM: 2000, access: 'path', water: false, villageKm: 1 }, r, 140);
+  assert.deepEqual(empty.neighbour, { m: 1500, kind: 'village' });
+  assert.equal(empty.complaint, true);
+  assert.equal(empty.publicF, r.accessPath * (1 - 1 / 30));
+  assert.equal(L.judgeCell({ buildingM: null, access: 'none', villageKm: null }, r, 150).complaint, false);
+});
+
+test('spots are ranked by public, home or a mix, and kept apart', () => {
+  const r = L.spotRules({});
+  const t = L.computeTile(sampleData(), T.ty, T.tx);
+  const cells = [];
+  for (let k = 0; k < t.n * t.n; k++) cells.push(L.judgeCell(L.tileCell(t, k), r, 120));
+  const pub = L.rankSpots(cells, { mode: 'pub' }).kept;
+  assert.ok(pub.length > 3);
+  for (const c of pub) assert.ok(!c.water && (c.buildingM == null || c.buildingM >= 1000) && !c.complaint);
+  for (let i = 1; i < pub.length; i++) assert.ok(pub[i - 1].score >= pub[i].score);
+  for (let i = 0; i < pub.length; i++) for (let j = i + 1; j < pub.length; j++) assert.ok(L.distM(pub[i], pub[j]) >= 800);
+  // The best has a road (full public) and is towards the village, to the east.
+  assert.equal(pub[0].access, 'road');
+  const b = L.tileBox(T.ty, T.tx);
+  assert.ok(pub[0].lng > (b.w + b.e) / 2);
+  const home = { lat: b.n, lng: b.w };
+  const near = L.rankSpots(cells, { mode: 'home', home }).kept;
+  for (let i = 1; i < near.length; i++) assert.ok(near[i - 1].homeKm <= near[i].homeKm + 1e-9);
+});
+
+test('a big lake costs its edges, not edges times rows', () => {
+  const b = L.tileBox(T.ty, T.tx);
+  const ring = [];
+  for (let k = 0; k < 20000; k++) { const a = (k / 20000) * 2 * Math.PI; ring.push({ lat: (b.s + b.n) / 2 + 0.5 * Math.sin(a), lng: (b.w + b.e) / 2 + 0.7 * Math.cos(a) }); }
+  let n = 0;
+  const t0 = Date.now();
+  L.fillPolys([L.polyOf([ring])], b, 200, () => n++);
+  assert.equal(n, 200 * 200);
+  assert.ok(Date.now() - t0 < 500);
+});
+
+// ---------------------------------------------------------------- wiring search
+
+// A fake judge: subs (enclosure:1) play on a sub channel, tops (enclosure:2)
+// on a top channel, an amp channel tolerates two boxes (a third puts it in
+// protection, a forbidden issue). 100 dB + 3 per box playing.
+function fakeWall() {
+  const W = L.makeWireLib();
+  const S = (n) => 'enclosure:1#' + n, T = (n) => 'enclosure:2#' + n;
+  const ctx = {
+    amps: [{ id: 'A#0', channels: 2 }, { id: 'A#1', channels: 2 }],
+    procs: ['P#0'],
+    outlets: [{ gen: 'G#0', outlet: 0, sockets: 1 }, { gen: 'G#0', outlet: 1, sockets: 4 }],
+    monitors: [],
+    boxes: [S(0), S(1), S(2), S(3), T(0), T(1)],
+  };
+  const plays = { 'enclosure:1': 'sub', 'enclosure:2': 'top' };
+  const evaluate = (w) => {
+    let n = 0; const codes = [];
+    for (const c of w.channels) {
+      if (c.boxes.length > 2) { codes.push('amp.protect'); continue; }
+      if (c.signal) n += c.boxes.filter((b) => plays[W.keyOf(b)] === c.signal.voie).length;
+    }
+    return { db: 100 + 3 * n, quality: 100, codes };
+  };
+  return { W, ctx, evaluate, S, T };
+}
+
+test('the wiring search finds the loudest wiring the rules allow', () => {
+  const { W, ctx, evaluate, S, T } = fakeWall();
+  // Everything on one channel: the amp is in protection.
+  const start = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [S(0), S(1), S(2), S(3), T(0), T(1)] }], lines: [] }, ctx);
+  assert.equal(W.score(evaluate(W.toWiring(start, {}, 'safe')), 'safe') < 100, true);
+  const run = W.anneal({ ctx, start, base: {}, evaluate, mode: 'safe', frac: (i) => i / 4000, seed: 7 });
+  let r; while (!(r = run.next()).done);
+  assert.equal(r.value.summary.db, 118);
+  assert.deepEqual(r.value.summary.codes, []);
+  const w = W.toWiring(r.value.state, {}, 'safe');
+  const seen = w.channels.flatMap((c) => c.boxes);
+  assert.equal(new Set(seen).size, seen.length, 'no box twice');
+});
+
+test('a channel linked to another plays what the first one takes from the processor', () => {
+  const { W, ctx, S } = fakeWall();
+  const st = W.toState({ channels: [
+    { amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [S(0)] },
+    { amp: 'A#1', ch: 1, link: { amp: 'A#0', ch: 0 }, boxes: [S(1), S(2)], series: [[S(1), S(2)], [S(1), S(3)]] },
+  ], lines: [] }, ctx);
+  const c = st.chans['A#1|1'];
+  assert.deepEqual(c.src, { proc: 'P#0', voie: 'sub' });
+  assert.equal(c.fixed, false);
+  assert.deepEqual(c.series, [[S(1), S(2)]], 'a pair naming a box that is not on the channel is dropped');
+  const w = W.toWiring(st, { decks: ['kept'] }, 'full');
+  assert.equal(w.drive, 'full');
+  assert.deepEqual(w.decks, ['kept']);
+  assert.deepEqual(w.channels.find((x) => x.amp === 'A#1').signal, { proc: 'P#0', voie: 'sub' });
+});
+
+test('monitors and channels fed by something else stay as they are', () => {
+  const { W, ctx, evaluate, S } = fakeWall();
+  ctx.monitors = ['enclosure:9#0'];
+  const fixedA = { amp: 'A#1', ch: 0, signal: { proc: 'P#0', voie: 'top' }, boxes: ['enclosure:9#0'] };
+  const fixedB = { amp: 'A#1', ch: 1, direct: { deck: 'D#0' }, boxes: [S(3)] };
+  const start = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [S(0)] }, fixedA, fixedB], lines: [] }, ctx);
+  const run = W.anneal({ ctx, start, base: {}, evaluate, mode: 'safe', frac: (i) => i / 1500, seed: 3 });
+  let r; while (!(r = run.next()).done);
+  const w = W.toWiring(r.value.state, {}, 'safe');
+  assert.deepEqual(w.channels.find((c) => c.amp === 'A#1' && c.ch === 0), fixedA);
+  assert.deepEqual(w.channels.find((c) => c.amp === 'A#1' && c.ch === 1), fixedB);
+  assert.equal(w.channels.filter((c) => c.boxes.includes(S(3))).length, 1);
+});
+
+test('an amp is only moved to an outlet with a free socket', () => {
+  const { W, ctx } = fakeWall();
+  let st = W.toState({ channels: [], lines: [{ gen: 'G#0', outlet: 0, devices: ['A#0'] }, { gen: 'G#0', outlet: 1, devices: ['A#1', 'X', 'Y'] }] }, ctx);
+  const r = W.rng(11);
+  for (let i = 0; i < 3000; i++) {
+    const n = W.mutate(st, ctx, r);
+    if (!n) continue;
+    st = n;
+    for (const o of ctx.outlets) {
+      const l = st.lines.find((x) => x.gen === o.gen && x.outlet === o.outlet);
+      assert.ok(!l || l.devices.length <= o.sockets);
+    }
+    const amps = st.lines.flatMap((l) => l.devices).filter((d) => d.startsWith('A#'));
+    assert.equal(amps.length, 2, 'each amp stays plugged in once');
+  }
+});
+
+test('the processor cuts move inside their green zone towards the loudest', () => {
+  const { W, ctx, S } = fakeWall();
+  const st = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [S(0)] }], lines: [] }, ctx);
+  const evaluate = (w) => {
+    const hz = (w.procs && w.procs['P#0'] && w.procs['P#0'].low) || 40;
+    return { db: 120 - Math.abs(hz - 47) / 10, quality: 100, codes: [], procs: [{ id: 'P#0', on: true, cuts: [{ key: 'low', autoHz: 40, zone: { lo: 30, hi: 50 } }] }] };
+  };
+  const out = W.tuneProcs(st, {}, 'safe', evaluate);
+  assert.ok(out.summary.db > 119.9);
+  const hz = out.state.procs['P#0'].low;
+  assert.ok(hz >= 30 && hz <= 50);
+});
+
+test('the two inputs of one head are never put in series together', () => {
+  const W = L.makeWireLib();
+  assert.equal(W.keyOf('enclosure:50:53:0:54#0~hi'), 'enclosure:50:53:0:54~hi');
+  assert.equal(W.keyOf('enclosure:50:53:0:54#1'), 'enclosure:50:53:0:54');
+  const H = 'enclosure:50:53:0:54#';
+  const ctx = { amps: [{ id: 'A#0', channels: 1 }], procs: ['P#0'], outlets: [], monitors: [], boxes: [H + '0', H + '0~hi', H + '1', H + '1~hi'] };
+  let st = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'top' }, boxes: [H + '0', H + '0~hi', H + '1', H + '1~hi'] }], lines: [] }, ctx);
+  const r = W.rng(5);
+  for (let i = 0; i < 2000; i++) {
+    const n = W.mutate(st, ctx, r);
+    if (!n) continue;
+    st = n;
+    for (const c of Object.values(st.chans)) for (const [a, b] of c.series) assert.equal(W.keyOf(a), W.keyOf(b));
+  }
+});
+
+test('a plan is fingerprinted exactly as the game does before a save', () => {
+  // Expected values computed by the game's own fieldWall functions.
+  const P = { key: 'enclosure:1:2:0:0', unit: 0, x: 0 };
+  assert.equal(L.planFingerprint({ v: 1, pieces: [P], items: [] }), 'o97fev.18');
+  assert.equal(L.planFingerprint({ v: 1, pieces: [P], items: [{ key: 'amplifier:5:0:0:0', unit: 0 }] }), '16fchck.2d');
+  assert.equal(L.planFingerprint({ v: 1, pieces: [P], items: [], wiring: { channels: [], lines: [] } }), '18u72f0.24');
+  assert.equal(L.planFingerprint({ v: 1, pieces: [{ key: 'é', unit: 0, x: -3 }], items: [] }), '1k5uzw3.t');
+});
+
+test('applying a wiring changes nothing else in the plan', () => {
+  const plan = { v: 1, pieces: [{ key: 'a', unit: 0, x: 0 }], items: [{ key: 'b', unit: 0 }], wiring: { channels: [1] } };
+  const out = L.withWiring(plan, { channels: [2] });
+  assert.deepEqual(out, { v: 1, pieces: plan.pieces, items: plan.items, wiring: { channels: [2] } });
+  assert.deepEqual(plan.wiring, { channels: [1] });
+});
+
+// A fake judge for the power: three 1800 W generators advised at 1440 W.
+function powerJudge(draw) {
+  return (w) => {
+    const load = {};
+    for (const l of w.lines || []) for (const d of l.devices) load[l.gen] = (load[l.gen] || 0) + draw[d];
+    const lit = (w.lines || []).some((l) => l.devices.includes('L#0'));
+    const codes = Object.values(load).filter((x) => x > 1440).map(() => 'power.high');
+    const powered = new Set((w.lines || []).flatMap((l) => l.devices));
+    for (const d of Object.keys(draw)) if (!powered.has(d)) codes.push('power.unplugged');
+    return { db: 100, quality: 100, codes, comfort: lit ? 0.1 : 0, gensOn: Object.keys(load).length,
+      gens: ['G#0', 'G#1', 'G#2'].map((g) => ({ gen: g, loadW: load[g] || 0, usableW: 1440, continuousW: 1800 })), draws: draw };
+  };
+}
+
+test('the power is packed on as few generators as carry it under 80 %', () => {
+  const W = L.makeWireLib();
+  const draw = { 'A#0': 1400, 'B#0': 600, 'C#0': 300, 'L#0': 1500 };
+  const ctx = { amps: [], procs: [], monitors: [], boxes: [], stripOutlets: 4,
+    outlets: ['G#0', 'G#1', 'G#2'].flatMap((g) => [0, 1].map((o) => ({ gen: g, outlet: o }))),
+    devices: Object.keys(draw).map((id) => ({ id, light: id === 'L#0' })) };
+  const start = W.toState({ channels: [], lines: [
+    { gen: 'G#0', outlet: 0, devices: ['A#0'] }, { gen: 'G#1', outlet: 0, devices: ['B#0'] },
+    { gen: 'G#2', outlet: 0, devices: ['C#0', 'L#0'] }] }, ctx);
+  const res = W.packPower(start, {}, 'safe', powerJudge(draw), ctx);
+  assert.equal(res.summary.codes.filter((c) => c === 'power.high').length, 0);
+  assert.equal(res.summary.gensOn, 2);
+  // the smoke machine fits nowhere under 80 %: it is the one left out
+  assert.ok(!res.state.lines.some((l) => l.devices.includes('L#0')));
+  for (const d of ['A#0', 'B#0', 'C#0']) assert.equal(res.state.lines.filter((l) => l.devices.includes(d)).length, 1);
+  // the strips follow the devices on each outlet
+  const w = W.toWiring(res.state, {}, 'safe', ctx);
+  for (const l of w.lines) assert.equal(((w.strips || []).find((x) => x.gen === l.gen && x.outlet === l.outlet) || { count: 0 }).count, W.stripsFor(l.devices.length, 4));
+});
+
+test('moving the power keeps every device on one outlet at most', () => {
+  const W = L.makeWireLib();
+  const ctx = { amps: [{ id: 'A#0', channels: 1 }], procs: ['P#0'], monitors: [], boxes: [], stripOutlets: 4,
+    outlets: ['G#0', 'G#1'].flatMap((g) => [0, 1].map((o) => ({ gen: g, outlet: o }))),
+    devices: [{ id: 'A#0' }, { id: 'P#0' }, { id: 'L#0', light: true }, { id: 'L#1', light: true }] };
+  let st = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [] }], lines: [{ gen: 'G#0', outlet: 0, devices: ['A#0', 'P#0', 'L#0'] }] }, ctx);
+  const r = W.rng(11);
+  let unpluggedLight = false, sawL1 = false;
+  for (let i = 0; i < 4000; i++) {
+    const n = W.mutate(st, ctx, r);
+    if (!n) continue;
+    st = n;
+    const all = st.lines.flatMap((l) => l.devices);
+    assert.equal(new Set(all).size, all.length);
+    assert.ok(all.includes('A#0') && all.includes('P#0'), 'sound devices never come out');
+    if (!all.includes('L#0')) unpluggedLight = true;
+    if (all.includes('L#1')) sawL1 = true;
+  }
+  assert.ok(unpluggedLight && sawL1);
+});

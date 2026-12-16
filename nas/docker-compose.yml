@@ -1,0 +1,32 @@
+# Serveur de grille du groupe : application TrueNAS (Apps → Discover → ⋮ → Install via YAML).
+# Remplace <POOL> par le nom de ton pool de stockage, et remplis CLE et TUNNEL_TOKEN (voir nas/README.md).
+# Aucun port n'est publié : seul le tunnel Cloudflare parle au serveur.
+services:
+  ptst-grille:
+    image: node:24-alpine
+    command: node /app/serveur-grille.js
+    user: "568:568"                 # utilisateur « apps » de TrueNAS, propriétaire du dataset
+    restart: unless-stopped
+    environment:
+      CLE: "<colle ici la clé du groupe>"
+      HOST: 0.0.0.0
+      PORT: "8788"
+      GRILLE: /data
+      MAX_CASES: "20000"            # environ 1 Go
+    volumes:
+      - /mnt/<POOL>/apps/ptst-grille/app:/app:ro
+      - /mnt/<POOL>/apps/ptst-grille/data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8788/health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: "<colle ici le jeton du tunnel>"
+    depends_on:
+      - ptst-grille
