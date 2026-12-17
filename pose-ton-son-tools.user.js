@@ -1450,7 +1450,16 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return Object.assign({}, plan, { wiring });
   }
 
-  const Lib = { planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
+  // The ten tools in four groups: the wall, the party, finding a spot, the watch.
+  const GROUPS = [
+    { id: 'mur', label: 'Mon mur', tabs: ['cablage', 'achats', 'devis'] },
+    { id: 'teuf', label: 'Ma teuf', tabs: ['styles', 'buvette', 'meteo'] },
+    { id: 'spot', label: 'Trouver un spot', tabs: ['spots', 'oasis', 'zones'] },
+    { id: 'veille', label: 'Veille', tabs: ['veille'] },
+  ];
+  const groupOf = (tab) => (GROUPS.find((g) => g.tabs.includes(tab)) || GROUPS[0]).id;
+
+  const Lib = { GROUPS, groupOf, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1710,6 +1719,28 @@ tr.best td{background:#24331033}
 .wx td{text-align:center;padding:4px}
 .wx .cell{border-radius:6px;padding:4px 2px;line-height:1.25}
 code{background:#1c1529;padding:1px 5px;border-radius:4px}
+.sub{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid #2a2140;flex-wrap:wrap}
+.sub[hidden]{display:none}
+.sub button{background:#1c1529;border:1px solid #3a2f55;color:#cfc8de;border-radius:16px;padding:5px 12px;font:600 13px system-ui,sans-serif;cursor:pointer}
+.sub button[aria-selected=true]{background:#c4f82a;border-color:#c4f82a;color:#15101f}
+.sub button:focus-visible{outline:2px solid #fff}
+.lead{font-size:14px;color:#e9e4f5;margin:0 0 12px}
+.answer{background:#1a1426;border:1px solid #3a2f55;border-left:4px solid #c4f82a;border-radius:10px;padding:12px 14px;margin:0 0 14px}
+.answer h4{margin:0 0 8px;font-size:15px;color:#fff}
+.answer ol,.answer ul{margin:0;padding:0;list-style:none}
+.answer li{padding:8px 0;border-top:1px solid #2a2140}
+.answer li:first-child{border-top:0;padding-top:2px}
+.answer .head{display:flex;gap:10px;align-items:baseline;justify-content:space-between;font-weight:600;color:#fff}
+.answer .value{white-space:nowrap;color:#c4f82a;font-weight:700}
+.answer .why{color:#b8afcc;font-size:13px;margin-top:3px}
+.answer .note{color:#9d93b3;font-size:12px;margin:8px 0 0}
+details.fold{border:1px solid #2a2140;border-radius:10px;margin:0 0 12px;background:#140f1e}
+details.fold>summary{cursor:pointer;padding:9px 12px;font-weight:600;color:#d8d1e6;list-style-position:inside}
+details.fold>summary:hover{color:#fff}
+details.fold[open]>summary{border-bottom:1px solid #2a2140}
+details.fold>.in{padding:10px 12px}
+details.fold>.in .wrap{margin:0 -12px}
+details.how>summary{color:#9d93b3;font-weight:500}
 `;
 
   const TABS = [
@@ -1733,12 +1764,14 @@ code{background:#1c1529;padding:1px 5px;border-radius:4px}
 <button class="btn-open" id="open" title="Clic : ouvrir. Glisser : déplacer. Double-clic : remettre en haut au centre.">Boîte à outils <span class="badge" id="badge" hidden></span></button>
 <section class="panel" id="panel" hidden role="dialog" aria-label="Boîte à outils Pose ton son">
   <header><b>Boîte à outils</b><button class="x" id="wide" aria-label="Élargir le panneau" title="Élargir ou rétrécir">⇔</button><button class="x" id="close" aria-label="Fermer">×</button></header>
-  <nav role="tablist">${TABS.map(([id, t]) => `<button role="tab" data-tab="${id}" aria-selected="false">${t}</button>`).join('')}</nav>
+  <nav role="tablist">${GROUPS.map((g) => `<button role="tab" data-group="${g.id}" aria-selected="false">${g.label}</button>`).join('')}</nav>
+  <div class="sub" id="sub" role="tablist"></div>
   <div class="body" id="body"></div>
 </section>`;
   const $ = (sel) => root.querySelector(sel);
   const body = $('#body');
-  let current = store.get('tab', 'devis');
+  let current = store.get('tab', 'cablage');
+  if (!TABS.some(([id]) => id === current)) current = 'cablage';
 
   // The game's HUD differs by screen size and changes between versions, so no
   // fixed spot is free everywhere: the button starts at the top centre of the
@@ -1784,7 +1817,13 @@ code{background:#1c1529;padding:1px 5px;border-radius:4px}
   };
   setWide(store.get('wide', false));
   $('#wide').onclick = () => setWide(!$('#panel').classList.contains('wide'));
-  root.querySelector('nav').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) show(b.dataset.tab); };
+  root.querySelector('nav').onclick = (e) => {
+    const b = e.target.closest('button[data-group]');
+    if (!b) return;
+    const g = GROUPS.find((x) => x.id === b.dataset.group), last = store.get('group', {})[g.id];
+    show(g.tabs.includes(last) ? last : g.tabs[0]);
+  };
+  $('#sub').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) show(b.dataset.tab); };
   // Keys typed in the panel must not reach the game's shortcuts.
   $('#panel').addEventListener('keydown', (e) => e.stopPropagation());
 
@@ -1798,7 +1837,12 @@ code{background:#1c1529;padding:1px 5px;border-radius:4px}
   function show(id) {
     current = id;
     store.set('tab', id);
-    root.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === id)));
+    const gid = groupOf(id), g = GROUPS.find((x) => x.id === gid);
+    store.set('group', Object.assign(store.get('group', {}), { [gid]: id }));
+    root.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.group === gid)));
+    const sub = $('#sub');
+    sub.hidden = g.tabs.length < 2;
+    sub.innerHTML = g.tabs.map((t) => `<button role="tab" data-tab="${t}" aria-selected="${t === id}">${esc(TABS.find(([x]) => x === t)[1])}</button>`).join('');
     if (panes[id]) { body.replaceChildren(panes[id]); if (panes[id].onShow) panes[id].onShow(); return; }
     // Each view gets its own pane: a view still loading when the player
     // switches tab keeps writing into its detached pane, not into the new one.
@@ -1811,6 +1855,11 @@ code{background:#1c1529;padding:1px 5px;border-radius:4px}
       if (pane.isConnected) pane.insertAdjacentHTML('afterbegin', `<div class="msg err">${esc(e.message)}</div>`);
     });
   }
+  // The shared pieces of every answer: the answer first, then the detail folded.
+  // answer({ title, lines: [{ head, value, why }], note }): head and why are HTML.
+  const answer = ({ title, lines, note }) => `<section class="answer">${title ? `<h4>${title}</h4>` : ''}${lines && lines.length ? `<ol>${lines.map((l) => `<li><div class="head"><span>${l.head}</span>${l.value ? `<span class="value">${l.value}</span>` : ''}</div>${l.why ? `<div class="why">${l.why}</div>` : ''}</li>`).join('')}</ol>` : ''}${note ? `<p class="note">${note}</p>` : ''}</section>`;
+  const fold = (summary, html, open = false) => `<details class="fold"${open ? ' open' : ''}><summary>${summary}</summary><div class="in">${html}</div></details>`;
+  const howTo = (html) => `<details class="fold how"><summary>Comment ça marche ?</summary><div class="in">${html}</div></details>`;
   const say = (el, text, err) => { el.innerHTML = text ? `<div class="msg${err ? ' err' : ''}">${text}</div>` : ''; };
 
   // ---------------------------------------------------------------- 1. Devis

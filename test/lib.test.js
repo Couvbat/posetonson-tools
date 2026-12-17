@@ -461,3 +461,12 @@ test('the game\'s own box sheet is used when it is there', () => {
   const spec = L.findCabSpec({ other, game }, { drivers: [ref], enclosures: [enc] }, 3);
   assert.equal(spec(enc, ref, ref).sensitivityDb, 42);
 });
+
+test('ten tools in four groups, and an old tab id still finds its group', () => {
+  assert.deepEqual(L.GROUPS.map((g) => g.id), ['mur', 'teuf', 'spot', 'veille']);
+  assert.deepEqual(L.GROUPS.flatMap((g) => g.tabs).sort(), ['achats', 'buvette', 'cablage', 'devis', 'meteo', 'oasis', 'spots', 'styles', 'veille', 'zones']);
+  assert.equal(L.groupOf('achats'), 'mur');
+  assert.equal(L.groupOf('meteo'), 'teuf');
+  assert.equal(L.groupOf('oasis'), 'spot');
+  assert.equal(L.groupOf('nimporte'), 'mur');
+});
