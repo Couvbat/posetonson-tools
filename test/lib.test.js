@@ -419,3 +419,45 @@ test('moving the power keeps every device on one outlet at most', () => {
   }
   assert.ok(unpluggedLight && sawL1);
 });
+
+test('the best driver for a box: an off-plan one can win back its 3 dB', () => {
+  const drivers = [
+    { id: 1, model: 'Plan 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 97, powerAesW: 500, impedanceOhm: 8 },
+    { id: 2, model: 'Gros 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 98, powerAesW: 1600, impedanceOhm: 8 },
+    { id: 3, model: 'Prévu 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 96, powerAesW: 600, impedanceOhm: 4 },
+    { id: 4, model: 'Petit 12', kind: 'woofer', sizeIn: 12, sensitivityDb: 99, powerAesW: 2000, impedanceOhm: 8 },
+    { id: 5, model: 'Usine 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 100, powerAesW: 3000, impedanceOhm: 8, factoryOnly: true },
+    { id: 6, model: 'Moteur', kind: 'compression', sizeIn: 1.4, sensitivityDb: 108, powerAesW: 80, impedanceOhm: 16 },
+  ];
+  const enc = { id: 9, model: 'Bass', lfSizeIn: 15, lfCount: 2, lfWiring: 'parallel', mfSizeIn: null, hfSizeIn: null, sensitivityDb: 103, lfRefDriverId: 1, compatibleDriverIds: [3] };
+  const cat = { drivers, enclosures: [enc] };
+  assert.equal(L.driverFits(enc, 'lf', drivers[1]), true);
+  assert.equal(L.driverFits(enc, 'lf', drivers[3]), false, 'wrong size');
+  assert.equal(L.driverFits(enc, 'lf', drivers[4]), false, 'factory-only elsewhere');
+  assert.equal(L.driverFits(enc, 'lf', drivers[5]), false, 'not a woofer');
+
+  const spec = L.findCabSpec({}, cat, 3);
+  const rows = L.bestDrivers(cat, enc, spec, { lfDriverId: 1 });
+  assert.deepEqual(rows.map((r) => r.driver.id), [2, 1, 3]);
+  const [gros, plan, prevu] = rows;
+  // 103 + (98 − 97) − 3 = 101 dB; 2 × 1600 W.
+  assert.equal(gros.fit, 'other');
+  assert.equal(gros.sensitivityDb, 101);
+  assert.equal(gros.powerAesW, 3200);
+  assert.equal(gros.impedanceOhm, 4);
+  assert.ok(Math.abs(gros.gain - (101 + 10 * Math.log10(3200) - 103 - 30)) < 1e-9);
+  assert.ok(gros.gain > 0);
+  assert.equal(plan.current, true);
+  assert.equal(prevu.fit, 'compatible');
+  assert.equal(prevu.sensitivityDb, 102);
+  assert.equal(prevu.impedanceOhm, 2);
+});
+
+test('the game\'s own box sheet is used when it is there', () => {
+  const ref = { id: 1, kind: 'woofer', sizeIn: 15, sensitivityDb: 97, powerAesW: 500, impedanceOhm: 8 };
+  const enc = { id: 9, lfSizeIn: 15, lfCount: 1, lfRefDriverId: 1, compatibleDriverIds: [], sensitivityDb: 100 };
+  const game = (e, lf, lfRef, hf = null, mf = null) => ({ impedanceOhm: 8, powerAesW: 1, sensitivityDb: 42, fit: lf.id === e.lfRefDriverId ? 'reference' : 'other' });
+  const other = (a, b) => ({ ok: true });
+  const spec = L.findCabSpec({ other, game }, { drivers: [ref], enclosures: [enc] }, 3);
+  assert.equal(spec(enc, ref, ref).sensitivityDb, 42);
+});

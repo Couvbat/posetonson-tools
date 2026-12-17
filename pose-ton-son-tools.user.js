@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.11.1
+// @version      0.12.0
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // @match        https://posetonson.com/jeu*
 // @run-at       document-idle
@@ -1204,6 +1204,86 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   const encKey = (e) => gearKey('enclosure', e.id, e.lfRefDriverId, e.mfRefDriverId, e.hfRefDriverId);
 
   /*
+   * Which drivers go in a box, the game's rule (garage module): a woofer of
+   * the box's low size, a woofer of its mid size, a compression driver of its
+   * high size; a factory-fitted box takes only its own; a factory-only driver
+   * goes only where it is the reference. Nothing else: the plan's list of
+   * compatible drivers says only whether the horn is tuned for one.
+   */
+  const WAYS = ['lf', 'mf', 'hf'];
+  function driverFits(enc, way, d) {
+    const size = way === 'lf' ? enc.lfSizeIn : way === 'mf' ? enc.mfSizeIn : enc.hfSizeIn;
+    const ref = enc[`${way}RefDriverId`];
+    if (size == null || d.sizeIn !== size || d.kind !== (way === 'hf' ? 'compression' : 'woofer')) return false;
+    return enc.factoryFitted ? d.id === ref : !d.factoryOnly || d.id === ref;
+  }
+  const wayCount = (enc, way) => (way === 'lf' ? enc.lfCount || 1 : way === 'mf' ? (enc.mfSizeIn == null ? 0 : enc.mfCount || 1) : enc.hfSizeIn == null ? 0 : 1);
+  const fitOf = (enc, d) => (enc.factoryFitted ? 'factory' : d.id === enc.lfRefDriverId ? 'reference' : (enc.compatibleDriverIds || []).includes(d.id) ? 'compatible' : 'other');
+
+  /*
+   * A box's sheet with other drivers: the game's own function when it is
+   * found (garage module: of the box and its low, reference, high and mid
+   * drivers, giving a sheet with a \`fit\`), else the same rule written here:
+   * the box's sensitivity moves by what the low driver has over the
+   * reference one, minus the off-plan loss when the plan doesn't name it;
+   * the power is the drivers' added up.
+   */
+  function findCabSpec(G, cat, offPlanDb) {
+    const probe = (cat.enclosures || []).find((e) => !e.factoryFitted && e.lfRefDriverId);
+    const ref = probe && (cat.drivers || []).find((d) => d.id === probe.lfRefDriverId);
+    if (probe && ref) {
+      for (const fn of Object.values(G || {})) {
+        if (typeof fn !== 'function' || fn.length !== 3) continue;
+        try {
+          const r = fn(probe, ref, ref);
+          if (r && r.fit === 'reference' && typeof r.sensitivityDb === 'number' && typeof r.powerAesW === 'number' && typeof r.impedanceOhm === 'number') {
+            return (enc, lf, lfRef, hf, mf) => { try { return fn(enc, lf, lfRef, hf || null, mf || null); } catch (e) { return null; } };
+          }
+        } catch (e) { /* not this one */ }
+      }
+    }
+    const loss = Number.isFinite(offPlanDb) ? offPlanDb : 3;
+    return (enc, lf, lfRef) => {
+      if (!driverFits(enc, 'lf', lf)) return null;
+      const n = enc.lfCount || 1, fit = fitOf(enc, lf);
+      return {
+        impedanceOhm: enc.lfWiring === 'parallel' ? lf.impedanceOhm / n : lf.impedanceOhm * n,
+        powerAesW: n * lf.powerAesW,
+        sensitivityDb: enc.sensitivityDb + (lf.sensitivityDb - lfRef.sensitivityDb) - (fit === 'other' ? loss : 0),
+        fit,
+      };
+    };
+  }
+
+  // Loudest a sheet can play: sensitivity plus its power in dB (the game's sum).
+  const maxSplOf = (s) => s.sensitivityDb + 10 * Math.log10(Math.max(1e-9, s.powerAesW));
+
+  /*
+   * Every low driver that goes in a box, its sheet with it, loudest first.
+   * The mid and high drivers are left as they are: in a box their
+   * sensitivity counts only through the wall's own calculation (a head's
+   * high driver), which the wall advisor measures.
+   */
+  function bestDrivers(cat, enc, spec, cur) {
+    const drivers = cat.drivers || [];
+    const byId = (id) => drivers.find((d) => d.id === id) || null;
+    const lfRef = byId(enc.lfRefDriverId);
+    if (!lfRef) return [];
+    const mf = byId((cur && cur.mfDriverId) || enc.mfRefDriverId), hf = byId((cur && cur.hfDriverId) || enc.hfRefDriverId);
+    const curLf = (cur && cur.lfDriverId) || enc.lfRefDriverId;
+    const rows = [];
+    for (const d of drivers) {
+      if (!driverFits(enc, 'lf', d)) continue;
+      const s = spec(enc, d, lfRef, hf, mf);
+      if (!s) continue;
+      rows.push({ driver: d, fit: s.fit, sensitivityDb: s.sensitivityDb, powerAesW: s.powerAesW, impedanceOhm: s.impedanceOhm, maxSpl: maxSplOf(s), current: d.id === curLf, count: wayCount(enc, 'lf') });
+    }
+    const now = rows.find((r) => r.current);
+    for (const r of rows) r.gain = now ? r.maxSpl - now.maxSpl : 0;
+    return rows.sort((a, b) => b.maxSpl - a.maxSpl || a.impedanceOhm - b.impedanceOhm);
+  }
+
+  /*
    * What to buy for a wall: every purchase tried on the wall itself, wired by
    * the game's own « Brancher tout » (prudent), measured by the game's own
    * calculation, and compared with the wall as it is, wired the same way.
@@ -1257,7 +1337,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     const withPieces = (ps) => Object.assign({}, plan, { pieces: ps });
     const withItems = (is) => Object.assign({}, plan, { items: is });
     const cands = [];
-    const add = (c) => { if (c.cents != null && c.cents > 0) cands.push(c); };
+    const add = (c) => { if (c.cents != null && (c.cents > 0 || (c.kind === 'hp' && c.cents === 0))) cands.push(c); };
 
     // Boxes already there: one more, on its shortest column.
     const keysOnWall = [...new Set(pieces.map((p) => p.key))];
@@ -1282,20 +1362,30 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
       const n = pieces.filter((p) => p.key === k).length;
       const alts = new Set();
       for (const o of cat.enclosures || []) if (o.family === e.family && o.id !== e.id) alts.add(encKey(o));
-      if (!e.factoryFitted) {
-        const cur = parseGearKey(k), drv = (id) => (cat.drivers || []).find((x) => x.id === id);
-        for (const id of e.compatibleDriverIds || []) {
-          const dv = drv(id);
-          if (!dv) continue;
-          if (dv.kind === 'compression' && cur.hfDriverId && id !== cur.hfDriverId) alts.add(gearKey('enclosure', e.id, cur.lfDriverId, cur.mfDriverId, id));
-          if (dv.kind === 'woofer' && cur.lfDriverId && id !== cur.lfDriverId) alts.add(gearKey('enclosure', e.id, id, cur.mfDriverId, cur.hfDriverId));
-          if (dv.kind === 'woofer' && cur.mfDriverId && id !== cur.mfDriverId) alts.add(gearKey('enclosure', e.id, cur.lfDriverId, id, cur.hfDriverId));
-        }
-      }
       for (const a of alts) {
         const c = price(a);
         add({ kind: 'swap', label: `${n} ${nameOf(k)} → ${n} ${nameOf(a)}`, key: a, count: n, cents: c == null ? null : c * n,
           plan: withPieces(pieces.map((p) => (p.key === k ? Object.assign({}, p, { key: a }) : p))) });
+      }
+      // The same boxes with other drivers: every driver that goes in, the
+      // plan's or not (off plan the horn loses some dB, which a stronger
+      // driver can win back). Only the drivers are bought: the old ones go
+      // back to the garage.
+      if (e.factoryFitted) continue;
+      const cur = parseGearKey(k);
+      for (const way of WAYS) {
+        const per = wayCount(e, way), was = cur[`${way}DriverId`];
+        if (per <= 0 || !was) continue;
+        for (const dv of cat.drivers || []) {
+          if (dv.id === was || !driverFits(e, way, dv)) continue;
+          const ids = { lfDriverId: cur.lfDriverId, mfDriverId: cur.mfDriverId, hfDriverId: cur.hfDriverId, [`${way}DriverId`]: dv.id };
+          const a = gearKey('enclosure', e.id, ids.lfDriverId, ids.mfDriverId, ids.hfDriverId);
+          const dk = gearKey('driver', dv.id), each = price(dk), count = n * per;
+          const off = way === 'lf' && fitOf(e, dv) === 'other';
+          add({ kind: 'hp', label: `${n} ${nameOf(k)} : ${count} × ${dv.model} à la place${off ? ' (hors plan)' : ''}`, key: dk, box: a, count,
+            cents: each == null ? (owned && (owned[dk] || 0) >= count ? 0 : null) : each * count,
+            plan: withPieces(pieces.map((p) => (p.key === k ? Object.assign({}, p, { key: a }) : p))) });
+        }
       }
     }
     // Rack gear: amplifiers, processor, generators.
@@ -1360,7 +1450,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return Object.assign({}, plan, { wiring });
   }
 
-  const Lib = { planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels };
+  const Lib = { planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1441,7 +1531,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.11.1 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.12.0 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2232,8 +2322,18 @@ ${verdict}${extras}
         }
         const res = await adviseWall({ mods, game: cfg.game, plan: here.plan, cat, crafts: here.crafts, owned, xp,
           progress: (text, pct) => say(msg, `${esc(text)} <span class="muted">${Math.round(pct)} %</span>`), breathe, now: () => performance.now() });
+        // The best low driver for each kind of box on the wall, from its sheet.
+        const spec = findCabSpec(mods.G, cat, Number((cfg.game || {})['sound.offPlanDb']));
+        const boxes = [];
+        for (const k of [...new Set((here.plan.pieces || []).map((p) => p.key))]) {
+          const cur = parseGearKey(k), enc = (cat.enclosures || []).find((e) => e.id === cur.itemId);
+          if (!enc || enc.factoryFitted) continue;
+          const rows = bestDrivers(cat, enc, spec, cur);
+          if (rows.length > 1) boxes.push({ enc, n: here.plan.pieces.filter((p) => p.key === k).length, rows });
+        }
+        const dPrice = findPricer(mods.G, cat);
         say(msg, '');
-        last = Object.assign(res, { target: t });
+        last = Object.assign(res, { target: t, boxes, owned, dPrice });
         render();
       } catch (e) {
         say(msg, esc(e.message), true);
@@ -2251,6 +2351,23 @@ ${verdict}${extras}
       if (last) render();
     };
 
+    // One table per kind of box: every low driver that goes in, loudest first.
+    function hpTables() {
+      if (!last.boxes || !last.boxes.length) return '';
+      const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
+      const FIT = { reference: 'celui du plan', compatible: 'prévu par le plan', other: 'hors plan', factory: 'd\'usine' };
+      return `<h4>Le meilleur HP pour chaque caisson du mur</h4><p class="muted">Tous les HP de grave qui se montent dans le caisson (même taille), lus sur sa fiche comme le fait le garage du jeu : la sensibilité du caisson bouge de l'écart entre le HP et celui du plan, moins la perte « hors plan » si le plan ne le cite pas ; la puissance est celle des HP additionnés. « Niveau max » = sensibilité + puissance en dB : un HP hors plan peut le monter quand même s'il encaisse plus. Ce niveau ne compte pas tes amplis : le tableau des achats plus haut, mesuré sur le mur branché, dit ce que ça rapporte vraiment.</p>`
+        + last.boxes.map((b) => {
+          const tr = (r) => {
+            const dk = gearKey('driver', r.driver.id), each = last.dPrice ? last.dPrice(dk) : null, need = b.n * r.count;
+            const have = last.owned ? last.owned[dk] || 0 : 0;
+            const cost = r.current ? 'monté' : each == null ? (have >= need ? 'déjà à toi' : 'pas en vente') : `${need} × ${(each / 100).toLocaleString('fr-FR')} g${have ? ` <span class="pill">${Math.min(have, need)} au garage</span>` : ''}`;
+            return `<tr${r.current ? ' style="font-weight:bold"' : ''}><td>${esc(r.driver.model)}${r.current ? ' <span class="pill">actuel</span>' : ''}</td><td class="${r.fit === 'other' ? 'warn' : 'muted'}">${FIT[r.fit] || r.fit}</td><td class="num">${fr(r.sensitivityDb, 1)} dB</td><td class="num">${fr(r.powerAesW, 0)} W</td><td class="num">${fr(r.impedanceOhm, 1)} Ω</td><td class="num"><b>${fr(r.maxSpl, 1)} dB</b></td><td class="num">${r.current ? '' : `${r.gain >= 0 ? '+' : '−'}${fr(Math.abs(r.gain), 1)} dB`}</td><td class="num">${cost}</td></tr>`;
+          };
+          return `<p><b>${esc(b.enc.model)}</b> <span class="muted">× ${b.n} sur le mur, ${b.rows[0].count} HP de grave chacun</span></p><div class="wrap"><table><thead><tr><th>HP de grave</th><th>Plan</th><th class="num">Sensibilité</th><th class="num">Puissance</th><th class="num">Impédance</th><th class="num">Niveau max</th><th class="num">vs actuel</th><th class="num">Pour ce mur</th></tr></thead><tbody>${b.rows.map(tr).join('')}</tbody></table></div>`;
+        }).join('');
+    }
+
     function render() {
       const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
       const gal = (c) => (c / 100).toLocaleString('fr-FR') + ' g';
@@ -2261,13 +2378,14 @@ ${verdict}${extras}
       const fits = last.options.filter((o) => o.cents <= budget && (showLocked || !o.locked));
       const byValue = [...fits].sort((x, y) => y.perK - x.perK).slice(0, 25);
       const byGain = [...fits].sort((x, y) => y.gain - x.gain || x.cents - y.cents).slice(0, 10);
-      const KIND = { more: 'ajout', new: 'nouveau', swap: 'remplacement' };
+      const KIND = { more: 'ajout', new: 'nouveau', swap: 'remplacement', hp: 'changer les HP' };
       const row = (o) => `<tr><td>${esc(o.label)}${o.spare ? ` <span class="pill">${o.spare} déjà dans ton garage, non payé${o.spare > 1 ? 's' : ''}</span>` : ''}${o.locked ? ` <span class="pill warn">niveau ${o.level}</span>` : ''}</td><td class="muted">${KIND[o.kind]}</td><td class="num">${o.cents > 0 ? gal(o.cents) : 'déjà à toi'}</td><td class="num"><b>+${fr(o.gain, 1)} dB</b></td><td class="num">${Number.isFinite(o.perK) ? fr(o.perK, 2) : '∞'}</td><td class="num">${fr(o.db, 1)} dB</td><td>${o.newIssues.length ? `<span class="warn">${esc(issuesText({ issues: o.newIssues }))}</span>` : ''}</td></tr>`;
       const table = (list) => `<div class="wrap"><table><thead><tr><th>Achat</th><th></th><th class="num">Prix</th><th class="num">Gain</th><th class="num">dB pour 1 000 g</th><th class="num">Mur après</th><th>À surveiller</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`;
       out.innerHTML = `<p class="muted">« ${esc(last.target.name)} » joue ${fr(last.base.db, 1)} dB à 10 m avec le « Brancher tout » du jeu. ${last.tried} achats essayés, ${last.options.length} le font jouer plus fort${budget < Infinity ? `, ${last.options.filter((o) => o.cents <= budget).length} dans ton budget` : ''}${nLocked && !showLocked ? ` (${nLocked} cachés : il faut un niveau plus haut que ton niveau ${last.myLevel})` : ''}.</p>`
         + (fits.length ? `<h4>Le plus de dB pour ton argent</h4>${table(byValue)}<h4>Le plus gros gain${budget < Infinity ? ' dans ton budget' : ''}</h4>${table(byGain)}`
           : '<p>Aucun achat dans ce budget ne fait jouer le mur plus fort.</p>')
-        + `<p class="muted">Un gain se mesure seul : deux achats ensemble ne s'additionnent pas forcément (un ampli de plus n'aide que s'il y a des caissons à brancher dessus). Un caisson ajouté va sur sa colonne la plus courte, un nouveau modèle dans une colonne à droite. « Remplacement » compte le prix des neufs, pas la revente des anciens ; ce que ton garage a déjà en plus de ce mur n'est pas compté (s'il sert sur un autre mur, il faudra le racheter). Le jeu peut aussi demander un niveau pour certains achats, et de la place dans ton garage.</p>`;
+        + hpTables()
+        + `<p class="muted">Un gain se mesure seul : deux achats ensemble ne s'additionnent pas forcément (un ampli de plus n'aide que s'il y a des caissons à brancher dessus). Un caisson ajouté va sur sa colonne la plus courte, un nouveau modèle dans une colonne à droite. « Remplacement » compte le prix des neufs, pas la revente des anciens ; « changer les HP » ne compte que les HP (les anciens retournent au garage, et le garage du jeu fait l'échange) ; ce que ton garage a déjà en plus de ce mur n'est pas compté (s'il sert sur un autre mur, il faudra le racheter). Le jeu peut aussi demander un niveau pour certains achats, et de la place dans ton garage.</p>`;
     }
   };
 
