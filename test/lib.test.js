@@ -500,3 +500,19 @@ test('an off-plan driver is explained in plain words', () => {
   assert.match(t.why, /^Ton mur passerait à 133,9 dB\./);
   assert.match(t.why, /pas prévu par le plan \(−3 dB\), mais il encaisse 650 W au lieu de 280 W/);
 });
+
+test('a click on the header without a move leaves the panel where it was', () => {
+  // A plain click stored { x: NaN, y: NaN }, which JSON turns into nulls.
+  assert.equal(L.clampPanel({ x: null, y: null }, { w: 700, h: 900 }, { w: 1000, h: 800 }), null);
+  assert.equal(L.clampPanel({ x: NaN, y: 10 }, { w: 700, h: 900 }, { w: 1000, h: 800 }), null);
+});
+
+test('the wiring verdict never advises something quieter than the wall as it is', () => {
+  // The prudent best beats the current wiring.
+  assert.deepEqual(L.wiringVerdict(128, 130, 131), { kind: 'better', show: 'opt_safe', full: true });
+  // Wired « à fond » by the game: louder than any prudent wiring.
+  assert.deepEqual(L.wiringVerdict(131, 130, 130.5), { kind: 'louder', show: 'current', full: false });
+  assert.deepEqual(L.wiringVerdict(131, 130, 132), { kind: 'louder', show: 'opt_full', full: true });
+  // Nothing better.
+  assert.deepEqual(L.wiringVerdict(130, 130.02, null), { kind: 'same', show: 'current', full: false });
+});

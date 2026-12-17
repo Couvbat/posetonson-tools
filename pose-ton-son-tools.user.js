@@ -1473,9 +1473,23 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // A moved panel stays reachable: its header's first 120 px and 40 px of
   // height stay on screen, whatever the window became since.
   function clampPanel(pos, size, view) {
-    if (!pos) return null;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
     const c = (v, hi) => Math.max(0, Math.min(Math.max(0, hi), v));
     return { x: c(pos.x, view.w - 120), y: c(pos.y, view.h - 40) };
+  }
+
+  /*
+   * What Branchement says first, from three levels: the wiring as it is, the
+   * best prudent one and the best « à fond » one (null when none). A wall the
+   * game wired « à fond » can already beat every prudent wiring: then the
+   * answer is never the quieter one, and « à fond » is offered only if it
+   * beats what plays now.
+   */
+  function wiringVerdict(cur, safe, full) {
+    const eps = 0.05, top = Math.max(cur, safe);
+    const kind = safe > cur + eps ? 'better' : cur > safe + eps ? 'louder' : 'same';
+    const hasFull = full != null && full > top + eps;
+    return { kind, show: kind === 'better' ? 'opt_safe' : hasFull ? 'opt_full' : 'current', full: hasFull };
   }
 
   /*
@@ -1530,7 +1544,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1912,17 +1926,21 @@ details.how>summary{color:#9d93b3;font-weight:500}
   head.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
     const r = panel.getBoundingClientRect();
-    pdrag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    pdrag = { dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
     panel.classList.add('moving');
     head.setPointerCapture(e.pointerId);
   });
-  head.addEventListener('pointermove', (e) => { if (pdrag) placePanel({ x: e.clientX - pdrag.dx, y: e.clientY - pdrag.dy }); });
-  head.addEventListener('pointerup', () => {
+  head.addEventListener('pointermove', (e) => { if (pdrag) { pdrag.moved = true; placePanel({ x: e.clientX - pdrag.dx, y: e.clientY - pdrag.dy }); } });
+  // A click that never moved stores nothing: the panel has no left/top yet.
+  const endDrag = () => {
     if (!pdrag) return;
+    const moved = pdrag.moved;
     pdrag = null;
     panel.classList.remove('moving');
-    store.set('panelPos', { x: parseFloat(panel.style.left), y: parseFloat(panel.style.top) });
-  });
+    if (moved) store.set('panelPos', { x: parseFloat(panel.style.left), y: parseFloat(panel.style.top) });
+  };
+  head.addEventListener('pointerup', endDrag);
+  head.addEventListener('pointercancel', endDrag);
   head.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; store.set('panelPos', null); placePanel(null); });
 
   // The button lives next to the game's phone, so it hides no notification.
@@ -1938,7 +1956,12 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
 .badge{position:absolute;top:-6px;right:-6px;background:#c4f82a;color:#15101f;border-radius:10px;padding:1px 5px;font:700 11px system-ui,sans-serif}
 .badge[hidden]{display:none}
 </style><button id="dock" title="Boîte à outils" aria-label="Boîte à outils">🧰<span class="badge" id="dbadge" hidden></span></button>`;
-  dockRoot.getElementById('dock').onclick = () => { $('#panel').hidden = false; btn.hidden = true; show(current); };
+  // The docked button stays in sight while the panel is open, so it closes
+  // it: opening again would redraw the tool and lose a long Branchement run.
+  dockRoot.getElementById('dock').onclick = () => {
+    if (!$('#panel').hidden) { $('#close').click(); return; }
+    $('#panel').hidden = false; btn.hidden = true; show(current);
+  };
   let docked = false;
   function dock() {
     const at = dockTarget(document);
@@ -2752,24 +2775,28 @@ ${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le
       const bestKey = rows.filter((r) => r[0].startsWith('opt')).sort((a, b) => b[2].s.db - a[2].s.db)[0];
       // The answer first: the best prudent wiring, what it brings, how much
       // there is to change; then « à fond » if it plays louder still.
-      const showKey = V.opt_safe ? 'opt_safe' : bestKey && bestKey[0];
+      const safeKey = V.opt_safe ? 'opt_safe' : bestKey && bestKey[0];
+      const safe = safeKey && V[safeKey], full = V.opt_full && V.opt_full !== safe ? V.opt_full : null;
+      const verdict = wiringVerdict(cur.s.db, safe ? safe.s.db : cur.s.db, full ? full.s.db : null);
+      const showKey = verdict.show === 'opt_safe' ? safeKey : verdict.show;
       const changesOf = (v) => {
         let n = 0;
         for (const a of res.amps) for (let ch = 0; ch < a.channels; ch++) if (!sameSig(chanSig(v.wiring, a.id, ch), chanSig(cur.wiring, a.id, ch))) n++;
         return n;
       };
       const lines = [];
-      const best = showKey && V[showKey];
-      if (best) {
-        const g = best.s.db - cur.s.db, n = changesOf(best), pr = Object.keys(best.wiring.procs || {}).length;
-        const iss = issuesText(best.s);
-        lines.push(g < 0.05
-          ? { head: 'Ton câblage est déjà le meilleur trouvé.', value: `${dB(cur.s.db)} dB`, why: iss ? `Le jeu signale : ${esc(iss)}.` : '' }
-          : { head: `Recâble ton mur : il passe de ${dB(cur.s.db)} à ${dB(best.s.db)} dB à 10 m`, value: `+${dB(g)} dB`,
-            why: [n ? `${n} canal${n > 1 ? 'aux' : ''} d'ampli à changer` : 'Les canaux ne changent pas', pr ? `le processeur à régler` : '', 'réglage prudent'].filter(Boolean).join(', ') + '.' + (iss ? ` Le jeu signale : ${esc(iss)}.` : '') });
-        const full = V.opt_full;
-        if (full && full.s.db > best.s.db + 0.05) lines.push({ head: `Ou à fond : ${dB(full.s.db)} dB`, value: `+${dB(full.s.db - cur.s.db)} dB`, why: `<span class="warn">Des caissons poussés peuvent griller en teuf</span> (${full.s.pushed || 0} poussé${(full.s.pushed || 0) > 1 ? 's' : ''}). Clique « Voir » sur « Optimisé, à fond » plus bas pour le détail.` });
+      const iss = (v) => (issuesText(v.s) ? ` Le jeu signale : ${esc(issuesText(v.s))}.` : '');
+      if (verdict.kind === 'better') {
+        const g = safe.s.db - cur.s.db, n = changesOf(safe), pr = Object.keys(safe.wiring.procs || {}).length;
+        lines.push({ head: `Recâble ton mur : il passe de ${dB(cur.s.db)} à ${dB(safe.s.db)} dB à 10 m`, value: `+${dB(g)} dB`,
+          why: [n ? `${n} canal${n > 1 ? 'aux' : ''} d'ampli à changer` : 'Les canaux ne changent pas', pr ? 'le processeur à régler' : '', 'réglage prudent'].filter(Boolean).join(', ') + '.' + iss(safe) });
+      } else if (verdict.kind === 'louder') {
+        lines.push({ head: 'Ton câblage joue plus fort que le meilleur câblage prudent', value: `${dB(cur.s.db)} dB`,
+          why: `Le meilleur prudent fait ${dB(safe.s.db)} dB : ton mur est sans doute réglé à fond, et des caissons poussés peuvent griller en teuf. Garde-le si tu acceptes ce risque.${iss(cur)}` });
+      } else {
+        lines.push({ head: 'Ton câblage est déjà le meilleur trouvé.', value: `${dB(cur.s.db)} dB`, why: iss(cur).trim() });
       }
+      if (verdict.full) lines.push({ head: `Ou à fond : ${dB(full.s.db)} dB`, value: `+${dB(full.s.db - cur.s.db)} dB`, why: `<span class="warn">Des caissons poussés peuvent griller en teuf</span> (${full.s.pushed || 0} poussé${(full.s.pushed || 0) > 1 ? 's' : ''}). Clique « Voir » sur « Optimisé, à fond » plus bas pour le détail.` });
       out.innerHTML = answer({ title: `Le meilleur branchement pour « ${esc(res.wall.name)} »`, lines }) + `<div id="cb-detail"></div>` + fold('Comparer avec les autres câblages', `<div class="wrap"><table>
 <thead><tr><th>Câblage</th><th class="num">dB à 10 m</th><th class="num">Gain</th><th class="num">Note</th><th>Ce que le jeu signale</th><th></th></tr></thead>
 <tbody>${rows.map(([k, label, v]) => `<tr class="${k === 'opt_safe' ? 'best' : ''}"><td>${label}</td><td class="num"><b>${dB(v.s.db)}</b></td><td class="num">${gain(v)}</td><td class="num">${v.s.quality}</td><td class="muted">${esc(issuesText(v.s)) || '—'}</td><td>${k === 'current' ? '' : `<button data-show="${k}">Voir</button>`}</td></tr>`).join('')}</tbody></table></div>
