@@ -589,3 +589,22 @@ test('a forecast of what a party brings in, from the quote and the history', () 
   assert.equal(f.hi, 200 * 300 - 5000);
   assert.equal(f.mid, Math.round(150 * per.avg - 5000));
 });
+
+test('an editor draft blocks a save only when it is live and still about the saved wall', () => {
+  const saved = { pieces: [{ key: 'a', unit: 1 }], items: [], wiring: { x: 1 } };
+  const edited = { pieces: [{ key: 'a', unit: 1 }, { key: 'b', unit: 1 }], items: [], wiring: { x: 1 } };
+  const T = L.planText;
+  const draft = (plan, savedText) => ({ plan, current: { id: 7, name: 'new wall' }, saved: savedText });
+  // In « Ton terrain », edits not saved yet: refuse.
+  assert.equal(L.draftBlocks(draft(edited, T(saved)), 7, saved, '/terrain'), true);
+  // Saved: nothing to protect.
+  assert.equal(L.draftBlocks(draft(saved, T(saved)), 7, saved, '/terrain'), false);
+  // On a party's setup the editor never writes the draft: what is there is old.
+  assert.equal(L.draftBlocks(draft(edited, T(saved)), 7, saved, '/teuf/abc/montage'), false);
+  assert.equal(L.draftBlocks(draft(edited, T(saved)), 7, saved, '/jeu'), false);
+  // The wall changed on the server since the draft: the game itself replaces it.
+  assert.equal(L.draftBlocks(draft(edited, T(saved)), 7, edited, '/terrain'), false);
+  // Another wall, or no draft.
+  assert.equal(L.draftBlocks(draft(edited, T(saved)), 8, saved, '/terrain'), false);
+  assert.equal(L.draftBlocks(null, 7, saved, '/terrain'), false);
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.15.0
+// @version      0.15.1
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -1507,6 +1507,24 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   function planText(plan) {
     return JSON.stringify(plan.wiring ? [plan.pieces, plan.items, plan.wiring] : (plan.items || []).length ? [plan.pieces, plan.items] : plan.pieces);
   }
+  /*
+   * The editor of « Ton terrain » keeps the wall being edited in a draft
+   * (pts_field_draft_<player>), and says « Enregistré » when the draft's plan
+   * is the text it last saved. It writes that draft only while it is open in
+   * « Ton terrain »: a party's setup uses the same editor but never writes it,
+   * so anywhere else the draft is whatever was left the last time. Such a
+   * leftover blocked a save from a party's setup page that the game itself
+   * showed as « Enregistré ». So a draft counts only where it is live, and only
+   * while it is still about the wall the server holds: once the wall moved on,
+   * the editor replaces the draft by itself (« modifié ailleurs ») and keeps
+   * the edits in its undo history.
+   */
+  function draftBlocks(draft, wallId, serverPlan, path) {
+    if (!/^\/terrain\/?$/.test(path || '')) return false;
+    if (!draft || !draft.current || String(draft.current.id) !== String(wallId) || !draft.plan || typeof draft.saved !== 'string') return false;
+    if (serverPlan && planText(serverPlan) !== draft.saved) return false;
+    return planText(draft.plan) !== draft.saved;
+  }
   function planFingerprint(plan) {
     const t = planText(plan);
     let h = 2166136261;
@@ -1642,7 +1660,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1723,7 +1741,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.15.0 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.15.1 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2843,14 +2861,12 @@ ${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le
     // Unsaved changes to this wall there would be pushed into its history by
     // a save made here (the game says « modifié ailleurs »): refuse instead,
     // so nothing the player was doing changes under them.
-    function unsavedInEditor(wallId) {
+    function unsavedInEditor(wallId, serverPlan) {
       try {
         const ls = W.localStorage;
         for (let i = 0; i < ls.length; i++) {
           const k = ls.key(i);
-          if (!/^pts_field_draft_/.test(k)) continue;
-          const dft = JSON.parse(ls.getItem(k) || 'null');
-          if (dft && dft.current && String(dft.current.id) === String(wallId) && dft.plan && typeof dft.saved === 'string' && planText(dft.plan) !== dft.saved) return true;
+          if (/^pts_field_draft_/.test(k) && draftBlocks(JSON.parse(ls.getItem(k) || 'null'), wallId, serverPlan, W.location.pathname)) return true;
         }
       } catch (e) { /* no draft readable: nothing to protect */ }
       return false;
@@ -2865,8 +2881,8 @@ ${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le
     // One save: the wall read again just before, only its wiring replaced,
     // refused if it changed since the search; then read back.
     async function saveWiring(t, wiring, expectFp) {
-      if (t.kind === 'garage' && unsavedInEditor(t.id)) throw new Error('Tu as des modifications non enregistrées de ce mur dans « Ton terrain ». Enregistre-les ou annule-les là-bas, puis relance « Chercher ».');
       const now = await loadTarget(t);
+      if (t.kind === 'garage' && unsavedInEditor(t.id, now.plan)) throw new Error('Tu as des modifications non enregistrées de ce mur dans « Ton terrain ». Enregistre-les ou annule-les là-bas, puis relance « Chercher ».');
       if (now.canEdit === false) throw new Error('Le jeu ne te laisse pas modifier le montage de cette teuf.');
       if (expectFp && planFingerprint(now.plan) !== expectFp) throw new Error(`Le mur a changé depuis (dans ${PLACE[t.kind]} ou ailleurs) : relance « Chercher » avant d'appliquer.`);
       await saveTarget(t, withWiring(now.plan, wiring), now.plan);
