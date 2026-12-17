@@ -608,3 +608,12 @@ test('an editor draft blocks a save only when it is live and still about the sav
   assert.equal(L.draftBlocks(draft(edited, T(saved)), 8, saved, '/terrain'), false);
   assert.equal(L.draftBlocks(null, 7, saved, '/terrain'), false);
 });
+
+test('two plans are the same wall whatever the order of their keys', () => {
+  const a = { v: 1, pieces: [{ key: 'k', unit: 1, x: 0 }], items: [], wiring: { amps: [1], drive: 'safe' } };
+  const b = { wiring: { drive: 'safe', amps: [1] }, items: [], pieces: [{ x: 0, unit: 1, key: 'k' }], v: 1 };
+  assert.equal(L.samePlan(a, b), true);
+  assert.equal(L.samePlan(a, { ...b, wiring: { drive: 'full', amps: [1] } }), false);
+  assert.equal(L.samePlan(a, { ...b, pieces: [{ x: 10, unit: 1, key: 'k' }] }), false);
+  assert.equal(L.samePlan({ pieces: [], items: [] }, { pieces: [], items: [], wiring: null }), true);
+});

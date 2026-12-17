@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.15.1
+// @version      0.15.2
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -1525,6 +1525,11 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     if (serverPlan && planText(serverPlan) !== draft.saved) return false;
     return planText(draft.plan) !== draft.saved;
   }
+  // The game's own test of « the same wall »: keys in any order.
+  function samePlan(a, b) {
+    const t = (p) => JSON.stringify([p.pieces, p.items, p.wiring == null ? null : p.wiring], (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : +(x > y)))) : v));
+    return t(a) === t(b);
+  }
   function planFingerprint(plan) {
     const t = planText(plan);
     let h = 2166136261;
@@ -1660,7 +1665,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1728,7 +1733,10 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
         why = [j.error, j.message, j.key, j.code, j.reason].filter((x) => typeof x === 'string').join(' · ');
         if (!why && Array.isArray(j.problems)) why = j.problems.map((x) => x.key || x).join(', ');
       } catch { why = t.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(); }
-      throw new Error(`${path.split('?')[0]} : ${r.status}${why ? ' (' + why.slice(0, 200) + ')' : ''}`);
+      const err = new Error(`${path.split('?')[0]} : ${r.status}${why ? ' (' + why.slice(0, 200) + ')' : ''}`);
+      err.status = r.status;
+      err.why = why;
+      throw err;
     }
     return JSON.parse(await r.text());
   }
@@ -1741,7 +1749,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.15.1 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.15.2 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2885,7 +2893,22 @@ ${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le
       if (t.kind === 'garage' && unsavedInEditor(t.id, now.plan)) throw new Error('Tu as des modifications non enregistrées de ce mur dans « Ton terrain ». Enregistre-les ou annule-les là-bas, puis relance « Chercher ».');
       if (now.canEdit === false) throw new Error('Le jeu ne te laisse pas modifier le montage de cette teuf.');
       if (expectFp && planFingerprint(now.plan) !== expectFp) throw new Error(`Le mur a changé depuis (dans ${PLACE[t.kind]} ou ailleurs) : relance « Chercher » avant d'appliquer.`);
-      await saveTarget(t, withWiring(now.plan, wiring), now.plan);
+      try {
+        await saveTarget(t, withWiring(now.plan, wiring), now.plan);
+      } catch (e) {
+        /*
+         * « Changed elsewhere » with a wall that has not changed: the server's
+         * fingerprint of a wall saved by another path (a party's setup saved
+         * as the wall) need not match the text the game rebuilds from it, so
+         * no fingerprint is ever right. Read it again: still the same wall,
+         * field by field, then save without the fingerprint, as the game's
+         * editor does when it has none. A wall that really changed stops here.
+         */
+        if (!(t.kind === 'garage' && e.status === 409 && /changedElsewhere/.test(e.why || ''))) throw e;
+        const again = await loadTarget(t);
+        if (!samePlan(again.plan, now.plan)) throw new Error(`Le mur a changé depuis (dans ${PLACE[t.kind]} ou ailleurs) : relance « Chercher » avant d'appliquer.`);
+        await api(`/api/garage/walls/${encodeURIComponent(t.id)}`, { plan: withWiring(again.plan, wiring) }, 'PATCH');
+      }
       const back = await loadTarget(t).catch(() => null);
       return { before: now.plan, saved: back && back.plan };
     }
