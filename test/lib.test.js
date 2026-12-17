@@ -307,6 +307,32 @@ test('the processor cuts move inside their green zone towards the loudest', () =
   assert.ok(hz >= 30 && hz <= 50);
 });
 
+test('the processor cuts stay in order, even when the zones overlap', () => {
+  // The case a player met: sub/kick green 76–280, low/high green 65–500, and
+  // a calculation that rewards a high sub/kick and a low low/high. Tuned one
+  // by one, that gave 76 over 65.
+  const { W, ctx, S } = fakeWall();
+  const st = W.toState({ channels: [{ amp: 'A#0', ch: 0, signal: { proc: 'P#0', voie: 'sub' }, boxes: [S(0)] }], lines: [] }, ctx);
+  const evaluate = (w) => {
+    const set = (w.procs && w.procs['P#0']) || {};
+    const sk = set.subKick || 100, lh = set.lowHigh || 250, lo = set.low || 39;
+    return { db: 120 + sk / 100 - lh / 100 + (lo === 46 ? 0.1 : 0), quality: 100, codes: [], procs: [{ id: 'P#0', on: true, cuts: [
+      { key: 'low', autoHz: 39, zone: { lo: 35, hi: 46 } },
+      { key: 'subKick', autoHz: 100, zone: { lo: 76, hi: 280 } },
+      { key: 'lowHigh', autoHz: 250, zone: { lo: 65, hi: 500 } },
+    ] }] };
+  };
+  const ordered = (p) => p.low < p.subKick && p.subKick < p.lowHigh;
+  const out = W.tuneProcs(st, {}, 'safe', evaluate);
+  const p = Object.assign({ low: 39, subKick: 100, lowHigh: 250 }, out.state.procs['P#0']);
+  assert.ok(ordered(p), JSON.stringify(p));
+  assert.ok(out.summary.db > 120, 'it still gains what the order allows');
+  // A wall saved with the cuts crossed starts over from auto, and ends in order.
+  const crossed = Object.assign(W.cloneState ? W.cloneState(st) : JSON.parse(JSON.stringify(st)), { procs: { 'P#0': { low: 46, subKick: 76, lowHigh: 65 } } });
+  const fixed = W.tuneProcs(crossed, {}, 'safe', evaluate);
+  assert.ok(ordered(Object.assign({ low: 39, subKick: 100, lowHigh: 250 }, fixed.state.procs['P#0'])), JSON.stringify(fixed.state.procs));
+});
+
 test('the two inputs of one head are never put in series together', () => {
   const W = L.makeWireLib();
   assert.equal(W.keyOf('enclosure:50:53:0:54#0~hi'), 'enclosure:50:53:0:54~hi');

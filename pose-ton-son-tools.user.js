@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.11.0
+// @version      0.11.1
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // @match        https://posetonson.com/jeu*
 // @run-at       document-idle
@@ -778,10 +778,47 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
      * a little level back (the game's documentation: up to 1 dB a cut). The
      * evaluation must carry `procs`, the cuts and zones the game computed.
      */
+    /*
+     * The cuts split the spectrum from the bottom up: low cut, then sub/kick,
+     * then low/high, then mid/top. Each was once tuned alone inside its own
+     * green zone, and that gave a sub/kick cut at 76 Hz over a low/high cut
+     * at 65 Hz: a kick band of minus 11 Hz. The game's calculation took it
+     * without a word, a player could not set it sensibly. Every cut, set or
+     * left on auto, stays strictly above the one below it.
+     */
+    function inOrder(set, proc) {
+      let prev = -Infinity;
+      for (const key of CUTS) {
+        const c = (proc.cuts || []).find((x) => x.key === key);
+        if (!c) continue;
+        const hz = set && set[key] != null ? set[key] : Math.round(c.autoHz);
+        if (!(hz > prev)) return false;
+        prev = hz;
+      }
+      return true;
+    }
+    function inZones(set, proc) {
+      for (const c of proc.cuts || []) {
+        const hz = set && set[c.key];
+        if (hz == null || !c.zone) continue;
+        if (hz < Math.floor(c.zone.lo) || hz > Math.ceil(c.zone.hi)) return false;
+      }
+      return true;
+    }
+
     function tuneProcs(st, base, mode, evaluate, ctx) {
       let settings = st.procs ? copy(st.procs) : {};
       const withSettings = (s) => Object.assign(cloneState(st), { procs: Object.keys(s).length ? s : null });
       let s = evaluate(toWiring(withSettings(settings), base, mode, ctx)), sc = score(s, mode);
+      // Cuts already saved out of order: back to auto, from where the search
+      // can move them again.
+      const bad = (s.procs || []).filter((p) => settings[p.id] && !inOrder(settings[p.id], p));
+      if (bad.length) {
+        settings = copy(settings);
+        for (const p of bad) delete settings[p.id];
+        s = evaluate(toWiring(withSettings(settings), base, mode, ctx));
+        sc = score(s, mode);
+      }
       for (let round = 0; round < 2; round++) {
         for (const p of s.procs || []) {
           if (!p.on) continue;
@@ -793,7 +830,12 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
               if (hz < c.zone.lo || hz > c.zone.hi) return false;
               const trial = copy(settings);
               trial[p.id] = Object.assign({}, trial[p.id], { [c.key]: hz });
+              if (!inOrder(trial[p.id], p)) return false;
               const s2 = evaluate(toWiring(withSettings(trial), base, mode, ctx));
+              // A cut moved can move the green zone of the others: every cut
+              // set must still sit in the zone the new evaluation gives it.
+              const p2 = (s2.procs || []).find((x) => x.id === p.id);
+              if (!p2 || !inOrder(trial[p.id], p2) || !inZones(trial[p.id], p2)) return false;
               const sc2 = score(s2, mode);
               if (sc2 > sc + 0.005 && hardOk(s2, mode)) { settings = trial; s = s2; sc = sc2; return true; }
               return false;
@@ -1399,7 +1441,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.11.0 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.11.1 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
