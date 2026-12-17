@@ -1,8 +1,16 @@
 # Pose ton son : boîte à outils
 
-Un script Tampermonkey pour [Pose ton son](https://posetonson.com/jeu). Il ajoute un bouton
-« Boîte à outils » en haut au centre de la carte, qui ouvre dix onglets. Glisse-le pour le
-déplacer, il garde sa place ; un double-clic le remet en haut au centre.
+Un script Tampermonkey pour [Pose ton son](https://posetonson.com/jeu). Il ajoute un bouton 🧰
+en haut à droite, juste à côté du téléphone du jeu (sur la carte comme en teuf), qui ouvre la
+boîte à outils. Si le jeu n'affiche pas de téléphone, le bouton flotte en haut au centre.
+Le panneau se déplace en le tirant par son titre et garde sa place ; un double-clic sur le
+titre le remet à droite.
+
+Les dix outils sont rangés en quatre rubriques : **Mon mur** (Branchement, Achats, Devis),
+**Ma teuf** (Styles, Buvette, Météo), **Trouver un spot** (Spots, Oasis, Zones) et **Veille**.
+Chaque outil dit en une phrase ce qu'il fait, puis donne sa réponse d'abord, en phrases avec
+leur raison ; les tableaux complets sont repliés en dessous, et « Comment ça marche ? »
+explique le calcul.
 
 Le script **lit et calcule, il ne joue jamais à ta place**. Il n'utilise que des requêtes
 de lecture du jeu : réglages, spots, préparation, devis, météo, vérification d'un point.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.12.0
+// @version      0.13.0
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // @match        https://posetonson.com/jeu*
 // @run-at       document-idle
@@ -1611,7 +1611,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.12.0 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.13.0 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2906,7 +2906,7 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
   // ---------------------------------------------------------------- 4. Mes spots
 
   views.spots = async (el) => {
-    el.innerHTML = `<div class="row"><h3 style="flex:1;margin:0">Tes spots</h3><label><input type="checkbox" id="sp-shared"> avec ceux de ton sound</label><button class="ghost" id="sp-reload">Recharger</button></div><div id="sp-out">Chargement…</div>`;
+    el.innerHTML = `<div class="row"><h3 style="flex:1;margin:0">Tes spots</h3><p class="lead" style="flex-basis:100%;order:9;margin:0">Range tes spots analysés et dit lequel est le meilleur pour une teuf.</p><label><input type="checkbox" id="sp-shared"> avec ceux de ton sound</label><button class="ghost" id="sp-reload">Recharger</button></div><div id="sp-out">Chargement…</div>`;
     const sort = store.get('spotSort', { k: 'ville', d: -1 });
     const draw = async (force) => {
       await loadSpots(force);
@@ -2931,7 +2931,15 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
       const val = (r) => r[sort.k] ?? -Infinity;
       rows.sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * sort.d);
       const col = (k, t, num) => `<th class="sort${num ? ' num' : ''}" data-k="${k}">${t}${sort.k === k ? (sort.d > 0 ? ' ↑' : ' ↓') : ''}</th>`;
-      el.querySelector('#sp-out').innerHTML = `<div class="wrap"><table>
+      // The answer: the best spot to play now — not burnt, the most isolated,
+      // reachable, then the best crowd.
+      const VR = { isolated: 2, risky: 1, exposed: 0 };
+      const ok = rows.filter((r) => r.s.result && !r.pending);
+      const top = [...ok].sort((a, b) => (!a.burn - !b.burn) * -1 || (VR[b.verdict] ?? -1) - (VR[a.verdict] ?? -1) || (b.acces !== 'none') - (a.acces !== 'none') || b.ville - a.ville)[0];
+      const card = !top ? '' : answer({ title: 'Ton meilleur spot pour une teuf', lines: [{
+        head: `${esc(top.lieu)}${top.mine ? '' : ' <span class="pill">sound</span>'}`, value: `public ×${top.ville.toFixed(2).replace('.', ',')}`,
+        why: `${top.verdict === 'isolated' ? 'Isolé' : top.verdict === 'risky' ? '<span class="warn">Risqué</span>' : '<span class="bad">Exposé</span>'} : premier bâtiment à ${top.batiOpen ? 'plus de ' : ''}${m(top.bati)}. Accès : ${esc(accessFr(top.acces))}${top.acces && top.acces !== 'none' ? ` à ${m(top.accesM)}` : ''}. ${top.burn ? `<span class="warn">Grillé jusqu'au ${esc(shortWhen(top.burn))}</span> (aucun de tes spots ne l'est pas).` : 'Pas grillé.'} Clique sa ligne plus bas pour centrer la carte dessus.` }] });
+      el.querySelector('#sp-out').innerHTML = card + `<div class="wrap"><table>
 <thead><tr>${col('lieu', 'Village')}${col('ville', 'Public', 1)}${col('bati', 'Bâti', 1)}${col('acces', 'Accès')}${col('teufs', 'Teufs', 1)}${col('burn', 'Grillé')}${col('zone', 'Zone')}${col('maison', 'Maison', 1)}</tr></thead>
 <tbody>${rows.map((r) => `<tr class="click" data-lat="${r.s.lat}" data-lng="${r.s.lng}">
 <td>${esc(r.lieu)} <span class="muted">${km(r.vkm)}</span>${r.mine ? '' : ' <span class="pill">sound</span>'}${r.pending ? ' <span class="pill">analyse…</span>' : ''}</td>
@@ -2942,7 +2950,7 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
 <td>${r.burn ? `<span class="warn">${esc(shortWhen(r.burn))}</span> <span class="muted">${Math.round(r.burnLevel * 100)} %</span>` : '<span class="muted">—</span>'}</td>
 <td class="muted">${esc(r.zone)}</td>
 <td class="num">${km(r.maison)}</td></tr>`).join('')}</tbody></table></div>
-<p class="muted">Clique une ligne pour centrer la carte dessus. « Public » est le facteur village : max(0,15 ; 1 − km/30). « Bâti » est coloré selon le verdict : <span class="good">isolé</span>, <span class="warn">risqué</span>, <span class="bad">exposé</span>. « Grillé » donne la fin et le niveau. « Zone » est la case d'abonnés d'un demi-degré (latitude:longitude).</p>`;
+<p class="muted">Clique une ligne pour centrer la carte dessus. Clique un titre de colonne pour trier.</p>${howTo(`<p>« Public » est le facteur village : max(0,15 ; 1 − km/30). « Bâti » est coloré selon le verdict : <span class="good">isolé</span>, <span class="warn">risqué</span>, <span class="bad">exposé</span>. « Grillé » donne la fin et le niveau. « Zone » est la case d'abonnés d'un demi-degré (latitude:longitude).</p>`)}`;
     };
     el.addEventListener('click', (e) => {
       const th = e.target.closest('th[data-k]');
@@ -3131,7 +3139,8 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
     if (opt.db == null) opt.db = lastWall ? Math.round(lastWall.db * 10) / 10 : 130;
     const sel = (id, vals, cur) => `<select id="${id}">${vals.map(([v, t]) => `<option value="${v}"${String(v) === String(cur) ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
     el.innerHTML = `<h3>Chasseur d'oasis et zones vides</h3>
-<p class="muted">Cherche les spots avec les règles de la fiche du jeu : le premier bâtiment (ou, sans bâtiment à 1,5 km, le village), jusqu'où ton mur s'entend, le public gardé selon le village et l'accès. Données OpenStreetMap, comme celles du jeu : la fiche du spot reste l'arbitre.</p>
+<p class="lead">Trouve sur la carte des endroits isolés où poser un spot, sans voisin qui se plaigne.</p>
+${howTo('<p>Le script cherche les spots avec les règles de la fiche du jeu : le premier bâtiment (ou, sans bâtiment à 1,5 km, le village), jusqu\'où ton mur s\'entend, le public gardé selon le village et l\'accès. Données OpenStreetMap, comme celles du jeu : la fiche du spot reste l\'arbitre. Public : ce que le village et l\'accès laissent venir (100 % : village à côté, route ou piste à 400 m). « OSM » : point pas encore vérifié dans le jeu.</p>')}
 <div class="row"><label>Ton mur à 10 m <input id="oa-db" type="number" step="0.1" min="60" max="180" value="${opt.db}" style="width:5em"> dB</label><span class="muted">${lastWall ? `dernier calcul de « Branchement » : ${esc(lastWall.name)}, ${String(lastWall.db.toFixed(1)).replace('.', ',')} dB` : 'lance « Branchement » une fois pour le remplir tout seul'}</span></div>
 <div class="row"><label><input type="checkbox" id="oa-hide"${opt.hide ? ' checked' : ''}> Écarter les spots où une plainte est possible avec ce mur</label></div>
 <div class="row"><label>Zone ${sel('oa-zone', [['view', 'la vue'], ...[5, 10, 20, 30, 50].map((k) => [k, `à ${k} km de chez moi`])], opt.zone)}</label><label>Classer par ${sel('oa-sort', [['pub', 'public gardé'], ['home', 'proximité de chez moi'], ['mix', 'compromis']], opt.sort)}</label></div>
@@ -3412,14 +3421,19 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
       const pct = (f) => Math.round(f * 100) + ' %';
       const neighbour = (f) => !f.neighbour ? '<span class="muted">personne</span>'
         : f.neighbour.kind === 'building' ? `bâtiment à ${m(f.neighbour.m)}` : `village à ${m(f.neighbour.m)}`;
-      out.innerHTML = head + `<div class="wrap"><table><thead><tr><th>#</th><th>Village</th><th class="num">Public</th><th>Premier voisin</th><th>Accès</th><th>Plainte</th>${last.home ? '<th class="num">Chez moi</th>' : ''}<th>Coordonnées</th></tr></thead>
+      const f0 = kept[0], pub0 = f0.gameKm != null ? Math.max(rules.townFloor, 1 - f0.gameKm / rules.drawKm) * f0.accessF : f0.publicF;
+      const card = answer({ title: 'Le meilleur endroit trouvé', lines: [{
+        head: `n° 1 : près de ${esc(f0.gameVillage || f0.village || '—')}`, value: `${pct(pub0)} du public`,
+        why: `Premier voisin : ${neighbour(f0)}. Accès : ${f0.access === 'road' ? 'route ou piste' : f0.access === 'path' ? 'sentier seulement' : '<span class="warn">aucun</span>'}. ${f0.complaint ? '<span class="warn">Une plainte est possible avec ton mur.</span>' : 'Pas de plainte avec ton mur.'}${f0.gameWater ? ' <span class="warn">Le jeu y voit de l\'eau.</span>' : ''} Clique sa ligne pour centrer la carte, puis lance l'analyse du spot dans le jeu.` }],
+        note: `${kept.length} endroit${kept.length > 1 ? 's' : ''} en tout, numérotés sur la carte.` });
+      out.innerHTML = head + card + `<div class="wrap"><table><thead><tr><th>#</th><th>Village</th><th class="num">Public</th><th>Premier voisin</th><th>Accès</th><th>Plainte</th>${last.home ? '<th class="num">Chez moi</th>' : ''}<th>Coordonnées</th></tr></thead>
 <tbody>${kept.map((f, i) => {
         const water = f.gameWater ? ' <span class="pill warn">eau dans le jeu</span>' : '';
         const vil = f.gameVillage ? `${esc(f.gameVillage)} <span class="muted">${km(f.gameKm)}</span>` : `${esc(f.village || '—')} <span class="muted">${km(f.villageKm)}</span> <span class="pill">OSM</span>`;
         const pub = f.gameKm != null ? Math.max(rules.townFloor, 1 - f.gameKm / rules.drawKm) * f.accessF : f.publicF;
         return `<tr class="click" data-lat="${f.lat}" data-lng="${f.lng}"><td>${i + 1}</td><td>${vil}${water}</td><td class="num"><b>${pct(pub)}</b></td><td>${neighbour(f)}</td><td>${f.access === 'road' ? 'route ou piste' : f.access === 'path' ? 'sentier seulement' : '<span class="warn">aucun</span>'}</td><td>${f.complaint ? `<span class="warn">possible ×${fr(f.risk, 1)}</span>` : 'non'}</td>${last.home ? `<td class="num">${km(f.homeKm)}</td>` : ''}<td class="muted">${f.lat.toFixed(5)}, ${f.lng.toFixed(5)}</td></tr>`;
       }).join('')}</tbody></table></div>
-<p class="muted">Public : ce que le village et l'accès laissent venir (100 % : village à côté, route ou piste à 400 m). « OSM » : point pas encore vérifié dans le jeu. Clique une ligne pour y centrer la carte, puis lance l'analyse du spot dans le jeu.</p>`;
+<p class="muted">Clique une ligne pour y centrer la carte, puis lance l'analyse du spot dans le jeu.</p>`;
       out.onclick = (e) => { const tr = e.target.closest('tr[data-lat]'); if (tr) flyTo(+tr.dataset.lat, +tr.dataset.lng, 15); };
       setOverlay('oasis', (mp) => {
         const font = styleFont(mp);
@@ -3507,7 +3521,8 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
     await loadSpots();
     const posed = data.spots.filter((s) => s.parties > 0);
     el.innerHTML = `<h3>Zones d'abonnés</h3>
-<p class="muted">Les abonnés d'une infoline sont rangés par cases d'un demi-degré de latitude sur un demi-degré de longitude. Un spot voit les abonnés des 9 cases autour de la sienne. Une case fait environ 55 km du nord au sud, et 38 km d'est en ouest à la latitude de Bourges.</p>
+<p class="lead">Montre sur la carte quels abonnés de ton infoline un spot peut toucher.</p>
+${howTo('<p>Les abonnés d\'une infoline sont rangés par cases d\'un demi-degré de latitude sur un demi-degré de longitude. Un spot voit les abonnés des 9 cases autour de la sienne. Une case fait environ 55 km du nord au sud, et 38 km d\'est en ouest à la latitude de Bourges.</p>')}
 <div class="row"><label><input type="checkbox" id="zn-on"${st.on ? ' checked' : ''}> Afficher la grille sur la carte</label><label><input type="checkbox" id="zn-wx"${st.wx ? ' checked' : ''}> et les zones météo</label></div>
 <div class="row"><label>Fenêtre de 9 cases autour de <select id="zn-focus"><option value="">aucun spot</option>${data.spots.map((s) => `<option value="${esc(s.id)}"${String(s.id) === String(st.focus) ? ' selected' : ''}>${esc(spotName(s))}</option>`).join('')}</select></label></div>
 <div id="zn-out"></div>`;
@@ -3635,10 +3650,15 @@ ${here.days.map((d) => `<tr><td style="text-align:left">${esc(new Date(d.fromMs)
     const snap = store.get('cfgSnap', null);
     const fmt = (v) => (v === undefined ? '<span class="muted">absent</span>' : esc(v.length > 60 ? v.slice(0, 60) + '…' : v));
     el.innerHTML = `<h3>Veille des réglages</h3>
-<p class="muted">À chaque ouverture du jeu, le script relit les ${snap ? Object.keys(snap.flat).length : 'quelque 900'} réglages du jeu et les compare à ta visite précédente. La documentation garde parfois d'anciens chiffres : ici, ce sont ceux qui comptent vraiment.</p>
-${hist.length ? hist.map((h) => `<div class="msg"><b>${esc(when(h.at))}</b> <span class="muted">depuis le ${esc(when(h.since))}</span>${h.seen ? '' : ' <span class="pill good">nouveau</span>'}
+<p class="lead">Dit ce que le jeu a changé dans ses réglages depuis ta dernière visite.</p>
+${(() => { const fresh = hist.filter((h) => !h.seen); const n = fresh.reduce((a, h) => a + h.changes.length, 0);
+      return answer({ title: n ? `${n} réglage${n > 1 ? 's' : ''} changé${n > 1 ? 's' : ''} depuis ta dernière visite` : 'Rien de nouveau',
+        lines: n ? fresh.flatMap((h) => h.changes).slice(0, 3).map((c) => ({ head: esc(c.k), value: `${fmt(c.was)} → ${fmt(c.now)}`, why: '' })) : [{ head: `Aucun changement depuis ${snap ? 'le ' + esc(when(snap.at)) : 'la première visite'}.`, why: '' }],
+        note: n > 3 ? 'Le reste est plus bas.' : '' }); })()}
+${howTo(`<p>À chaque ouverture du jeu, le script relit les ${snap ? Object.keys(snap.flat).length : 'quelque 900'} réglages du jeu et les compare à ta visite précédente. La documentation garde parfois d'anciens chiffres : ici, ce sont ceux qui comptent vraiment.</p>`)}
+${hist.length ? fold(`L'historique des changements (${hist.length})`, hist.map((h) => `<div class="msg"><b>${esc(when(h.at))}</b> <span class="muted">depuis le ${esc(when(h.since))}</span>${h.seen ? '' : ' <span class="pill good">nouveau</span>'}
 <div class="wrap"><table><thead><tr><th>Réglage</th><th>Avant</th><th>Après</th></tr></thead><tbody>${h.changes.map((c) => `<tr><td>${esc(c.k)}</td><td>${fmt(c.was)}</td><td class="good">${fmt(c.now)}</td></tr>`).join('')}</tbody></table></div></div>`).join('')
-  : `<p>Aucun changement depuis ${snap ? 'le ' + esc(when(snap.at)) : 'la première visite'}.</p>`}
+, hist.some((h) => !h.seen)) : ''}
 <div class="row"><button class="ghost" id="vl-search">Chercher un réglage</button></div><div id="vl-find"></div>`;
     hist.forEach((h) => (h.seen = true));
     store.set('cfgHist', hist);
