@@ -617,3 +617,19 @@ test('two plans are the same wall whatever the order of their keys', () => {
   assert.equal(L.samePlan(a, { ...b, pieces: [{ x: 10, unit: 1, key: 'k' }] }), false);
   assert.equal(L.samePlan({ pieces: [], items: [] }, { pieces: [], items: [], wiring: null }), true);
 });
+
+test('the game modules load as modules when the page refuses code built from text', async () => {
+  const urls = { garage: 'g', fieldWall: 'w', fieldWiring: 'f', gearLevel: 'l' };
+  const fromText = (u) => ({ src: 'text', u });
+  const fromImport = (u) => ({ src: 'import', u });
+  const csp = () => { throw new EvalError('Refused to evaluate a string as JavaScript because unsafe-eval is not allowed'); };
+  let m = await L.loadGameModulesWith(urls, async (u) => fromText(u), async (u) => fromImport(u));
+  assert.equal(m.G.src, 'text');
+  m = await L.loadGameModulesWith(urls, async () => csp(), async (u) => fromImport(u));
+  assert.deepEqual([m.G.src, m.FWall.u, m.FW.u, m.GL.u], ['import', 'w', 'f', 'l']);
+  // The level module stays optional.
+  m = await L.loadGameModulesWith({ ...urls, gearLevel: undefined }, async () => csp(), async (u) => fromImport(u));
+  assert.equal(m.GL, null);
+  // Any other failure is not hidden.
+  await assert.rejects(L.loadGameModulesWith(urls, async () => { throw new Error('garage.js : 404'); }, async (u) => fromImport(u)), /404/);
+});

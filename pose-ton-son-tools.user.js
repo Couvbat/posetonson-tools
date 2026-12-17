@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.15.2
+// @version      0.15.3
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -958,6 +958,26 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     }
     return load;
   }
+  /*
+   * Zen and Firefox run the script's own copy (above). Chrome applies the
+   * page's policy to the script, and that policy refuses code built from
+   * text; but it lets the page load its own files (script-src 'self'). So
+   * there the script asks for the game's modules as modules, and gets the very
+   * ones the game runs, already set up with its settings. Checked in Chrome on
+   * 17 Dec 2026: new Function refused, import() of the four modules accepted.
+   */
+  const cspRefusal = (e) => e instanceof EvalError || /unsafe-eval|Content Security|Refused to evaluate/i.test((e && e.message) || '');
+  async function loadGameModulesWith(urls, viaText, viaImport) {
+    const all = async (load) => {
+      const [G, FWall, FW] = await Promise.all([load(urls.garage), load(urls.fieldWall), load(urls.fieldWiring)]);
+      const GL = urls.gearLevel ? await load(urls.gearLevel).catch(() => null) : null;
+      return { G, FWall, FW, GL };
+    };
+    try { return await all(viaText); } catch (e) {
+      if (!cspRefusal(e)) throw e;
+      return all(viaImport);
+    }
+  }
   function gameModuleUrls(entryText, origin) {
     const out = {};
     for (const n of ['garage', 'fieldWall', 'fieldWiring']) {
@@ -1665,7 +1685,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1749,7 +1769,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.15.2 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.15.3 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2592,13 +2612,10 @@ ${list.map((r) => `<tr${can(r) ? '' : ' style="opacity:.5"'}><td>${esc(r.enc.mod
     let entry = '';
     for (const s of W.document.querySelectorAll('script[type=module][src]')) entry += await fetchText(String(s.src));
     const urls = gameModuleUrls(entry, location.origin);
-    const load = makeModuleLoader(fetchText);
     try {
-      const [G, FWall, FW] = await Promise.all([load(urls.garage), load(urls.fieldWall), load(urls.fieldWiring)]);
-      const GL = urls.gearLevel ? await load(urls.gearLevel).catch(() => null) : null;
-      return (gameMods = { G, FWall, FW, GL });
+      return (gameMods = await loadGameModulesWith(urls, makeModuleLoader(fetchText), (u) => import(u)));
     } catch (e) {
-      if (e instanceof EvalError || /unsafe-eval|Content Security/i.test(e.message)) throw new Error('Ton navigateur refuse que le script exécute le calcul du jeu (politique de sécurité de la page). Dis-le-moi, il faudra une autre approche.');
+      if (cspRefusal(e) || /dynamically imported module|import\(/i.test(e.message || '')) throw new Error('Ton navigateur refuse que le script exécute le calcul du jeu (politique de sécurité de la page). Dis-le-moi, il faudra une autre approche.');
       throw e;
     }
   }
