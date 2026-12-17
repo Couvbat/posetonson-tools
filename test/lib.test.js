@@ -470,3 +470,16 @@ test('ten tools in four groups, and an old tab id still finds its group', () => 
   assert.equal(L.groupOf('oasis'), 'spot');
   assert.equal(L.groupOf('nimporte'), 'mur');
 });
+
+test('the toolbox button goes before the phone, wherever the game draws it', () => {
+  const ctl = { id: 'ctl' }, btn = { parentElement: { id: 'par' } };
+  assert.equal(L.dockTarget({ querySelector: (s) => (s === '.phone-ctl' ? ctl : null) }), ctl);
+  assert.equal(L.dockTarget({ querySelector: (s) => (s === 'button.phone-btn' ? btn : null) }).id, 'par');
+  assert.equal(L.dockTarget({ querySelector: () => null }), null);
+});
+
+test('a moved panel stays on screen when the window shrinks', () => {
+  assert.equal(L.clampPanel(null, { w: 700, h: 900 }, { w: 1000, h: 800 }), null);
+  assert.deepEqual(L.clampPanel({ x: 1500, y: 900 }, { w: 700, h: 900 }, { w: 1000, h: 800 }), { x: 880, y: 760 });
+  assert.deepEqual(L.clampPanel({ x: -50, y: -10 }, { w: 700, h: 900 }, { w: 1000, h: 800 }), { x: 0, y: 0 });
+});

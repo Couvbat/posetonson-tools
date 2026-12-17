@@ -1459,7 +1459,26 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   ];
   const groupOf = (tab) => (GROUPS.find((g) => g.tabs.includes(tab)) || GROUPS[0]).id;
 
-  const Lib = { GROUPS, groupOf, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
+  // Where the toolbox button goes: the box holding the game's phone, which
+  // sits top right on the map and during a party alike (the bars differ, the
+  // phone is the same). The button goes first inside it: the box is what the
+  // bar pushes to the right, so a sibling before it would land on the left.
+  // Null: no phone on this page.
+  function dockTarget(doc) {
+    const ctl = doc.querySelector('.phone-ctl');
+    if (ctl) return ctl;
+    const b = doc.querySelector('button.phone-btn');
+    return b ? b.parentElement : null;
+  }
+  // A moved panel stays reachable: its header's first 120 px and 40 px of
+  // height stay on screen, whatever the window became since.
+  function clampPanel(pos, size, view) {
+    if (!pos) return null;
+    const c = (v, hi) => Math.max(0, Math.min(Math.max(0, hi), v));
+    return { x: c(pos.x, view.w - 120), y: c(pos.y, view.h - 40) };
+  }
+
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1678,6 +1697,8 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
 .btn-open{position:fixed;left:50%;top:44px;transform:translateX(-50%);z-index:2147483000;height:40px;padding:0 14px;touch-action:none;user-select:none;border-radius:22px;border:1px solid #3a2f55;background:#15101f;color:#e9e4f5;font:600 14px/1 system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 16px #0008;display:flex;align-items:center;gap:8px}
 .btn-open:hover,.btn-open:focus-visible{border-color:#c4f82a;outline:none}
 .btn-open.dragging{cursor:grabbing;border-color:#c4f82a}
+.panel header{cursor:grab;touch-action:none;user-select:none}
+.panel.moving header{cursor:grabbing}
 .badge{background:#c4f82a;color:#15101f;border-radius:10px;padding:2px 7px;font-size:12px}
 .panel{position:fixed;left:12px;top:64px;bottom:12px;width:min(700px,calc(100vw - 24px));z-index:2147483001;background:#120d1b;color:#e9e4f5;border:1px solid #3a2f55;border-radius:12px;box-shadow:0 10px 40px #000a;display:flex;flex-direction:column;font:14px/1.45 system-ui,sans-serif}
 .panel.wide{width:min(1000px,calc(100vw - 24px))}
@@ -1824,6 +1845,68 @@ details.how>summary{color:#9d93b3;font-weight:500}
     show(g.tabs.includes(last) ? last : g.tabs[0]);
   };
   $('#sub').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) show(b.dataset.tab); };
+  // The panel moves by its header; a double-click puts it back.
+  const panel = $('#panel');
+  function placePanel(p) {
+    const q = clampPanel(p, { w: panel.offsetWidth, h: panel.offsetHeight }, { w: innerWidth, h: innerHeight });
+    if (!q) { Object.assign(panel.style, { left: '', top: '', bottom: '', height: '' }); return null; }
+    Object.assign(panel.style, { left: q.x + 'px', top: q.y + 'px', bottom: 'auto', height: Math.max(320, Math.min(900, innerHeight - q.y - 12)) + 'px' });
+    return q;
+  }
+  placePanel(store.get('panelPos', null));
+  addEventListener('resize', () => placePanel(store.get('panelPos', null)));
+  const head = panel.querySelector('header');
+  let pdrag = null;
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    const r = panel.getBoundingClientRect();
+    pdrag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    panel.classList.add('moving');
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener('pointermove', (e) => { if (pdrag) placePanel({ x: e.clientX - pdrag.dx, y: e.clientY - pdrag.dy }); });
+  head.addEventListener('pointerup', () => {
+    if (!pdrag) return;
+    pdrag = null;
+    panel.classList.remove('moving');
+    store.set('panelPos', { x: parseFloat(panel.style.left), y: parseFloat(panel.style.top) });
+  });
+  head.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; store.set('panelPos', null); placePanel(null); });
+
+  // The button lives next to the game's phone, so it hides no notification.
+  // The game redraws its bars: the button is put back whenever the page
+  // changes, and the floating one stands in where there is no phone.
+  const dockHost = document.createElement('div');
+  dockHost.id = 'ptst-dock';
+  dockHost.style.cssText = 'display:flex;align-items:center;margin-right:8px';
+  const dockRoot = dockHost.attachShadow({ mode: 'open' });
+  dockRoot.innerHTML = `<style>
+button{position:relative;width:36px;height:36px;border-radius:10px;border:1px solid #3a2f55;background:#15101f;color:#e9e4f5;font-size:18px;line-height:1;cursor:pointer;padding:0}
+button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
+.badge{position:absolute;top:-6px;right:-6px;background:#c4f82a;color:#15101f;border-radius:10px;padding:1px 5px;font:700 11px system-ui,sans-serif}
+.badge[hidden]{display:none}
+</style><button id="dock" title="Boîte à outils" aria-label="Boîte à outils">🧰<span class="badge" id="dbadge" hidden></span></button>`;
+  dockRoot.getElementById('dock').onclick = () => { $('#panel').hidden = false; btn.hidden = true; show(current); };
+  let docked = false;
+  function dock() {
+    const at = dockTarget(document);
+    if (at) {
+      if (at.firstElementChild !== dockHost) at.insertBefore(dockHost, at.firstChild);
+      docked = true;
+    } else {
+      dockHost.remove();
+      docked = false;
+    }
+    btn.style.display = docked ? 'none' : '';
+  }
+  let dockQueued = false;
+  new MutationObserver(() => {
+    if (dockQueued) return;
+    dockQueued = true;
+    requestAnimationFrame(() => { dockQueued = false; dock(); });
+  }).observe(document.body, { childList: true, subtree: true });
+  dock();
+
   // Keys typed in the panel must not reach the game's shortcuts.
   $('#panel').addEventListener('keydown', (e) => e.stopPropagation());
 
@@ -3403,9 +3486,7 @@ ${here.days.map((d) => `<tr><td style="text-align:left">${esc(new Date(d.fromMs)
   }
   function badge() {
     const n = store.get('cfgHist', []).filter((h) => !h.seen).reduce((a, h) => a + h.changes.length, 0);
-    const b = $('#badge');
-    b.hidden = !n;
-    b.textContent = n;
+    for (const b of [$('#badge'), dockRoot.getElementById('dbadge')]) { b.hidden = !n; b.textContent = n; }
   }
 
   views.veille = async (el) => {
