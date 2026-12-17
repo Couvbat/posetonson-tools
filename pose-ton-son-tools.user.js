@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.17.1
+// @version      0.17.2
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -1515,12 +1515,62 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
         // Spares in the garage are not bought again: only the rest is paid.
         const used = Math.min(spare, c.count), cents = Math.round((c.cents / c.count) * (c.count - used));
         const gain = m.db - base.db;
-        out.push({ kind: c.kind, label: c.label, key: c.key, from: c.from, box: c.box, boxes: c.boxes, count: c.count, cents, db: m.db, gain, perK: cents > 0 ? gain / (cents / 100000) : Infinity, spare: used,
+        out.push({ plan: c.plan, kind: c.kind, label: c.label, key: c.key, from: c.from, box: c.box, boxes: c.boxes, count: c.count, cents, db: m.db, gain, perK: cents > 0 ? gain / (cents / 100000) : Infinity, spare: used,
           level: need, locked: need != null && myLevel != null && need > myLevel, newIssues: m.issues.filter((x) => !had.has(x.code)), issues: m.issues });
       }
       if (now() - tick > 30) { if (progress) progress(`${i + 1} achats essayés sur ${cands.length}…`, ((i + 1) / cands.length) * 100); if (breathe) await breathe(); tick = now(); }
     }
     return { base, tried: cands.length, options: out, myLevel };
+  }
+
+  /*
+   * adviseWall compares walls wired by the game's « Brancher tout », but a
+   * player's wall is tuned (Branchement, or by hand), and the two disagree
+   * on what a purchase is worth: on a real wall an amplifier announced at
+   * +0.2 dB gave nothing once tuned, 6 low drivers announced at +1.5 gave
+   * +0.8, and 12 other boxes announced at +1.6 gave +1.9. So the `limit`
+   * best purchases by gain and by dB per galette, and whatever `picks`
+   * (the advice card) names, are tuned and measured against the wall tuned
+   * the same way; those that gain nothing tuned are dropped. `picks` is
+   * asked again after each drop (an amplifier dropped lets the next one in),
+   * `extra` more times at most. The rest keep the plain gain as an estimate
+   * (tuned stays unset), set against the tuned wall so that its « passerait
+   * à » stays on the same scale. tune(plan) → dB | null.
+   */
+  async function tuneOptions({ plan, options, tune, limit = 6, extra = 8, picks, progress }) {
+    const base = await tune(plan);
+    if (base == null) return { base: null, options, dropped: 0 };
+    let opts = options.map((o) => Object.assign({}, o));
+    let dropped = 0, n = 0;
+    const tuneOne = async (o) => {
+      if (o.tuned != null) return;
+      if (progress) progress(++n);
+      const t = await tune(o.plan);
+      o.tuned = t != null;
+      if (t == null) return;
+      o.autoGain = o.gain;
+      o.gain = t - base;
+      o.db = t;
+      o.perK = o.cents > 0 ? o.gain / (o.cents / 100000) : Infinity;
+    };
+    const open = opts.filter((o) => !o.locked);
+    const first = new Set([...[...open].sort((a, b) => b.gain - a.gain).slice(0, limit), ...[...open].sort((a, b) => b.perK - a.perK).slice(0, limit)]);
+    for (const o of first) await tuneOne(o);
+    const prune = () => { const keep = opts.filter((o) => !(o.tuned && o.gain <= 0.05)); dropped += opts.length - keep.length; opts = keep; };
+    prune();
+    // The advice card's picks, until it names only measured ones.
+    for (let left = extra; picks && left > 0;) {
+      const todo = picks(opts).filter((o) => o.tuned == null).slice(0, left);
+      if (!todo.length) break;
+      for (const o of todo) await tuneOne(o);
+      left -= todo.length;
+      prune();
+    }
+    for (const o of opts) {
+      if (o.tuned === false) delete o.tuned;
+      if (!o.tuned) o.db = base + o.gain;
+    }
+    return { base, options: opts, dropped };
   }
 
   /*
@@ -1945,7 +1995,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, polishStacks, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, polishStacks, tuneOptions, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -3183,10 +3233,28 @@ ${iss ? `<p class="muted">Le jeu signale : ${esc(iss)}.</p>` : ''}
     return owned;
   }
 
+  /*
+   * What a wall plays once tuned like Branchement (prudent), or with its own
+   * wiring if that is louder. The search is random and short: one run of
+   * 2.5 s on a real wall gave 135.8, 136.0 or 136.2 dB for the same plan,
+   * and two runs of 1.5 s keeping the best landed on 136.2 nearly every
+   * time, for about the same wait. null when the wall cannot be tuned.
+   */
+  async function tunedDb({ mods, game, cat, crafts }, plan) {
+    let best = null;
+    for (let run = 0; run < 2; run++) {
+      try {
+        const r = await optimiseWall({ mods, game, wall: { id: 'tune', name: 'tune', plan }, cat, crafts, budgetMs: 1500, progress: () => {}, breathe, now: () => performance.now() });
+        for (const x of [r.variants.opt_safe, r.variants.current]) if (x && x.s && Number.isFinite(x.s.db) && (best == null || x.s.db > best)) best = x.s.db;
+      } catch (e) { /* this run failed: the other may not */ }
+    }
+    return best;
+  }
+
   views.achats = async (el) => {
     el.innerHTML = `<h3>Quoi acheter pour ton mur</h3>
 <p class="lead">Trouve ce qui fait jouer ton mur plus fort pour le moins cher.</p>
-${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de plus, un autre modèle, d'autres haut-parleurs (ceux du plan comme les « hors plan »), un ampli, un processeur, un groupe. Chaque variante est branchée par le « Brancher tout » du jeu (prudent) et mesurée par son calcul, comme ton mur tel qu'il est : la différence est ce que l'achat rapporte.</p>
+${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de plus, un autre modèle, d'autres haut-parleurs (ceux du plan comme les « hors plan »), un ampli, un processeur, un groupe. Chaque variante est d'abord branchée par le « Brancher tout » du jeu (prudent) et mesurée par son calcul, pour trier vite. Puis les meilleures (par gain et par dB pour 1 000 g, et celles du conseil) sont réglées comme le fait Branchement, câblage et coupures du processeur, et comparées à ton mur réglé de la même façon (ou à ton câblage s'il est plus fort) : c'est ce gain-là qui est affiché, celui que tu verras dans le jeu une fois le mur rebranché. Le « Brancher tout » seul se trompe souvent : un ampli de plus y gagne 0,2 dB et rien du tout une fois le mur réglé.</p>
 <p>Un gain se mesure seul : deux achats ensemble ne s'additionnent pas forcément (un ampli de plus n'aide que s'il y a des caissons à brancher dessus). Un caisson ajouté va sur sa colonne la plus courte, un nouveau modèle dans une colonne à droite. « Remplacer » compte le prix des neufs, pas la revente des anciens ; « Changer les HP » ne compte que les HP (les anciens retournent au garage, et le garage du jeu fait l'échange). Ce que ton garage a déjà en plus de ce mur n'est pas payé (s'il sert sur un autre mur, il faudra le racheter). Le jeu peut aussi demander un niveau pour certains achats, et de la place dans ton garage.</p>
 <p>Rien n'est acheté ni modifié : tu achètes dans le magasin du jeu, puis « Branchement » trouve le meilleur câblage.</p>`)}
 <div id="ac-form">Chargement de tes murs…</div><div id="ac-msg"></div><div id="ac-out"></div>`;
@@ -3216,6 +3284,14 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
         const owned = await ownedFor(t);
         const res = await adviseWall({ mods, game: cfg.game, plan: here.plan, cat, crafts: here.crafts, owned, xp,
           progress: (text, pct) => say(msg, `${esc(text)} <span class="muted">${Math.round(pct)} %</span>`), breathe, now: () => performance.now() });
+        // Then the best ones measured as the wall really plays: tuned like
+        // Branchement, or the wall's own wiring if that is louder.
+        const tune = (p) => tunedDb({ mods, game: cfg.game, cat, crafts: here.crafts }, p);
+        const bv = form.querySelector('#ac-budget').value;
+        const tuned = await tuneOptions({ plan: here.plan, options: res.options, tune, limit: 6,
+          picks: (opts) => pickAdvice(opts, bv === '' ? Infinity : +bv * 100, form.querySelector('#ac-locked').checked),
+          progress: (i) => say(msg, `Je règle les meilleurs achats comme Branchement pour mesurer ce qu'ils rapportent vraiment : ${i} réglés (3 s chacun, une minute environ)…`) });
+        if (tuned.base != null) Object.assign(res, { options: tuned.options, dropped: tuned.dropped, plainDb: res.base.db, base: Object.assign({}, res.base, { db: tuned.base }), tuned: true });
         // The best low driver for each kind of box on the wall, from its sheet.
         const spec = findCabSpec(mods.G, cat, Number((cfg.game || {})['sound.offPlanDb']));
         const boxes = [];
@@ -3283,14 +3359,14 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
       const nLocked = last.options.filter((o) => o.locked && o.cents <= budget).length;
       const fits = last.options.filter((o) => o.cents <= budget && (showLocked || !o.locked));
       const ctx = { cat: last.cat, offPlanDb: last.offPlanDb, issuesText };
-      const advice = pickAdvice(last.options, budget, showLocked);
+      const advice = pickAdvice(last.tuned ? last.options.filter((o) => o.tuned) : last.options, budget, showLocked);
       const price = (o) => (o.cents > 0 ? gal(o.cents) : 'déjà à toi');
       let card;
       if (advice.length) {
         card = answer({
           title: `Mon conseil pour « ${esc(last.target.name)} » — il joue ${fr(last.base.db, 1)} dB à 10 m`,
-          lines: advice.map((o) => { const t = adviceText(o, ctx); return { head: esc(t.head), value: `+${fr(o.gain, 1)} dB · ${price(o)}`, why: esc(t.why) }; }),
-          note: 'Chaque gain est mesuré seul : deux conseils ensemble ne s\'additionnent pas forcément.',
+          lines: advice.map((o) => { const t = adviceText(o, ctx); return { head: esc(t.head), value: `+${fr(o.gain, 1)} dB${o.tuned ? '' : ' (estimé)'} · ${price(o)}`, why: esc(t.why) }; }),
+          note: (last.tuned ? 'Gains mesurés sur ton mur réglé comme Branchement (ou ton câblage s\'il est plus fort), après avoir réglé le mur avec l\'achat de la même façon. ' : '') + 'Chaque gain est mesuré seul : deux conseils ensemble ne s\'additionnent pas, achète-en un puis relance la recherche.',
         });
       } else {
         const why = !last.options.length ? 'Aucun achat essayé ne le fait jouer plus fort : il est déjà au mieux de ce que le magasin propose.'
@@ -3305,13 +3381,13 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
       const rows = list.map((o, i) => {
         const t = adviceText(o, ctx);
         const det = openRow === o ? `<tr><td colspan="4" class="muted" style="white-space:normal">${esc(t.why)}</td></tr>` : '';
-        return `<tr class="click" data-i="${i}"><td style="white-space:normal">${esc(t.head)}${o.locked ? ` <span class="pill warn">niveau ${o.level}</span>` : ''}</td><td class="num">${price(o)}</td><td class="num"><b>+${fr(o.gain, 1)} dB</b></td><td class="num">${Number.isFinite(o.perK) ? fr(o.perK, 2) : '∞'}</td></tr>${det}`;
+        return `<tr class="click" data-i="${i}"><td style="white-space:normal">${esc(t.head)}${o.locked ? ` <span class="pill warn">niveau ${o.level}</span>` : ''}</td><td class="num">${price(o)}</td><td class="num"><b>+${fr(o.gain, 1)} dB</b>${last.tuned && !o.tuned ? ' <span class="pill">estimé</span>' : ''}</td><td class="num">${Number.isFinite(o.perK) ? fr(o.perK, 2) : '∞'}</td></tr>${det}`;
       }).join('');
       const all = `<div class="row">${FILTERS.map(([k, t]) => `<button class="ghost${filter === k ? ' on' : ''}" data-filter="${k}"${filter === k ? ' style="border-color:#c4f82a;color:#fff"' : ''}>${t} (${k === 'all' ? fits.length : fits.filter((o) => GROUP_OF(o) === k).length})</button>`).join('')}</div>`
-        + (list.length ? `<div class="wrap"><table><thead><tr><th>Achat</th>${th('cents', 'Prix')}${th('gain', 'Gain')}${th('perK', 'dB pour 1 000 g')}</tr></thead><tbody>${rows}</tbody></table></div><p class="muted">Clique une ligne pour savoir pourquoi.</p>` : '<p class="muted">Rien dans cette catégorie.</p>');
+        + (list.length ? `<div class="wrap"><table><thead><tr><th>Achat</th>${th('cents', 'Prix')}${th('gain', 'Gain')}${th('perK', 'dB pour 1 000 g')}</tr></thead><tbody>${rows}</tbody></table></div><p class="muted">Clique une ligne pour savoir pourquoi.${last.tuned ? ' « estimé » : mesuré avec le seul « Brancher tout » du jeu, qui peut se tromper d\'un dB dans les deux sens ; seuls les meilleurs achats sont réglés (c\'est long), les autres le sont si tu les vois dans le conseil en haut.' : ''}</p>` : '<p class="muted">Rien dans cette catégorie.</p>');
       const wasOpen = out.querySelector('details.all') && out.querySelector('details.all').open;
       out.innerHTML = card
-        + `<p class="muted">${last.tried} achats essayés, ${last.options.length} font jouer le mur plus fort${budget < Infinity ? `, ${last.options.filter((o) => o.cents <= budget).length} dans ton budget` : ''}${nLocked && !showLocked ? ` (${nLocked} cachés : il faut un niveau plus haut que ton niveau ${last.myLevel})` : ''}.</p>`
+        + `<p class="muted">${last.tried} achats essayés, ${last.options.length} font jouer le mur plus fort${last.dropped ? ` (${last.dropped} autres semblaient le faire avec le « Brancher tout » du jeu, mais n'apportent rien une fois le mur réglé)` : ''}${budget < Infinity ? `, ${last.options.filter((o) => o.cents <= budget).length} dans ton budget` : ''}${nLocked && !showLocked ? ` (${nLocked} cachés : il faut un niveau plus haut que ton niveau ${last.myLevel})` : ''}.</p>`
         + fold(`Tous les achats qui font jouer plus fort (${fits.length})`, all, wasOpen).replace('class="fold"', 'class="fold all"')
         + hpBlock();
       out.querySelectorAll('[data-filter]').forEach((b) => { b.onclick = () => { filter = b.dataset.filter; openRow = null; render(); }; });
@@ -3498,13 +3574,21 @@ ${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le
           const owned = await ownedFor(res.target);
           const a = await adviseWall(Object.assign({}, res.ctx, { owned, xp, only: (c) => /^amplifier:/.test(c.key), breathe: () => sleep(0), now: () => performance.now() }));
           const fixes = ampFixes(a.options, a.base);
+          // What each one is worth once the wall is tuned: the plain wiring
+          // overstates amplifiers (+0.2 dB announced, nothing once tuned).
+          if (fixes.length) {
+            box.innerHTML = `<p class="muted">Amplis trop justes : ${tight}. Je mesure chaque ampli sur ton mur réglé comme Branchement (quelques secondes chacun)…</p>`;
+            const tuneP = (p) => tunedDb(res.ctx, p);
+            const b0 = await tuneP(res.ctx.plan);
+            if (b0 != null) for (const f of fixes) { const t1 = await tuneP(f.plan); if (t1 != null) { f.gain = t1 - b0; f.tuned = true; } }
+          }
           if (!box.isConnected) return;
           const price = (f) => (f.cents > 0 ? `${euro(f.cents)} galettes` : 'déjà dans ton garage') + (f.spare && f.cents > 0 ? ` (dont ${f.spare} déjà dans ton garage)` : '');
-          const lines = fixes.map((f) => ({ head: esc(f.label), value: `+${dB(f.gain)} dB`,
+          const lines = fixes.map((f) => ({ head: esc(f.label), value: f.gain > 0.05 ? `+${dB(f.gain)} dB${f.tuned ? '' : ' (estimé)'}` : 'pas plus fort',
             why: `${price(f)}, ${f.weakLeft ? `il reste ${f.weakLeft} cana${f.weakLeft > 1 ? 'ux' : 'l'} trop juste${f.weakLeft > 1 ? 's' : ''}` : 'plus aucun ampli trop juste'}.` }));
           box.innerHTML = answer({ title: 'Pour régler les amplis trop justes',
             lines: lines.length ? lines : [{ head: 'Aucun ampli à ton niveau ne règle ça.', why: 'C\'est plutôt le nombre de caissons par canal qui coince : « Achats » dit ce qui fait jouer ton mur plus fort.' }],
-            note: `Le jeu signale : ${tight}. Un ampli juste n'abîme rien, mais ses caissons reçoivent moins que ce qu'ils encaissent, donc le mur joue moins fort. Mesuré comme dans « Achats », avec le « Brancher tout » prudent du jeu : après l'achat, relance « Chercher » ici.` })
+            note: `Le jeu signale : ${tight}. Un ampli juste n'abîme rien, mais ses caissons reçoivent moins que ce qu'ils encaissent, donc le mur joue moins fort. Le gain est mesuré mur réglé comme Branchement, avant et après l'achat : « pas plus fort » veut dire que l'ampli fait taire l'alerte sans faire jouer le mur plus fort une fois réglé. Après l'achat, relance « Chercher » ici.` })
             + '<p><button class="ghost" id="cb-amps-all">Voir tous les amplis dans Achats</button></p>';
           box.querySelector('#cb-amps-all').onclick = () => {
             store.set('achats', Object.assign({}, store.get('achats', {}), { wall: res.target.key }));

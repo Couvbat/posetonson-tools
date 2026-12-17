@@ -798,3 +798,36 @@ test('the best stacks ranked once tuned, like Branchement does', async () => {
   assert.ok(tuned.some((c) => JSON.stringify(c) === JSON.stringify(A)), 'the vehicle best is tuned even past the limit');
   assert.equal(out2[0].best.tuned, true);
 });
+
+test('purchases are ranked by what they gain once the wall is tuned', async () => {
+  // Plain wiring says: amp +0.2, hp +1.5, box +1.0, far +0.3 (not tuned: past the limit).
+  const o = (label, gain, cents, extra) => Object.assign({ label, plan: label, gain, db: 100 + gain, cents, perK: gain / (cents / 100000), locked: false }, extra);
+  const options = [o('amp', 0.2, 100), o('hp', 1.5, 2000), o('box', 1.0, 1000), o('far', 0.3, 50000), o('lock', 3, 100, { locked: true })];
+  const real = { wall: 101.2, amp: 101.2, hp: 102.0, box: 102.5, lock: 104 };
+  const asked = [];
+  const tune = async (p) => { asked.push(p); return real[p] == null ? null : real[p]; };
+  const r = await L.tuneOptions({ plan: 'wall', options, tune, limit: 2, picks: (opts) => opts.filter((x) => x.label === 'far') });
+  assert.equal(r.base, 101.2);
+  assert.deepEqual(r.options.map((x) => x.label).sort(), ['box', 'far', 'hp', 'lock']);
+  assert.equal(r.dropped, 1, 'the amp adds nothing once tuned');
+  const by = Object.fromEntries(r.options.map((x) => [x.label, x]));
+  assert.ok(Math.abs(by.hp.gain - 0.8) < 1e-9 && by.hp.tuned && Math.abs(by.hp.autoGain - 1.5) < 1e-9);
+  assert.ok(Math.abs(by.box.gain - 1.3) < 1e-9 && by.box.db === 102.5);
+  assert.ok(Math.abs(by.box.perK - 1.3 / (1000 / 100000)) < 1e-9);
+  assert.equal(by.lock.tuned, undefined, 'a locked purchase is not tuned unless picked');
+  assert.equal(by.far.tuned, undefined, 'a pick that cannot be tuned keeps its estimate');
+  assert.ok(asked.includes('far'), 'the advice picks are tuned too');
+  assert.ok(Math.abs(by.far.db - (101.2 + 0.3)) < 1e-9, 'an estimate is set against the tuned wall');
+  assert.equal(new Set(asked).size, asked.length, 'each plan tuned once');
+  // Picks keep coming (each dropped amp lets the next in): extra caps them.
+  const many = Array.from({ length: 20 }, (_, i) => o('a' + i, 0.2, 100));
+  let calls = 0;
+  const flat = async () => { calls++; return 101; };
+  const r3 = await L.tuneOptions({ plan: 'w', options: many, tune: flat, limit: 1, extra: 3, picks: (opts) => opts.filter((x) => x.tuned == null).slice(0, 1) });
+  assert.equal(calls, 1 + 1 + 3, 'the wall, the one best, and 3 extra');
+  assert.equal(r3.dropped, 4);
+  // A wall the tuner cannot handle: the estimates stand.
+  const r2 = await L.tuneOptions({ plan: 'nope', options: [o('x', 1, 100)], tune, limit: 2 });
+  assert.equal(r2.base, null);
+  assert.equal(r2.options[0].gain, 1);
+});
