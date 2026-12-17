@@ -2611,7 +2611,8 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
 
   views.cablage = async (el) => {
     el.innerHTML = `<h3>Le meilleur branchement de ton mur</h3>
-<p class="muted">Cherche le câblage qui joue le plus fort à 10 m, avec le calcul du jeu lui-même : quel caisson sur quel canal, en série ou non, la voie de chaque canal, la prise de chaque ampli et les coupures du processeur. Rien n'est enregistré sans que tu le demandes : « Appliquer » sous un résultat l'enregistre sur ton mur, après confirmation, et garde ton câblage d'avant.</p>
+<p class="lead">Trouve le câblage qui fait jouer ton mur le plus fort, et l'applique si tu veux.</p>
+${howTo(`<p>Le script cherche le câblage qui joue le plus fort à 10 m, avec le calcul du jeu lui-même : quel caisson sur quel canal, en série ou non, la voie de chaque canal, la prise de chaque ampli et les coupures du processeur.</p><p>Rien n'est enregistré sans que tu le demandes : « Appliquer » sous le résultat l'enregistre sur ton mur, après une confirmation, et garde ton câblage d'avant (« Remettre le câblage d'avant » en haut de l'onglet).</p><p>À fond : des haut-parleurs poussés peuvent griller en teuf (0,4 % de risque par minute si tout le mur l'est, −1,5 dB par casse). Plus fort, c'est plus de public au-delà de 120 dB, mais aussi plus de bruit chez les voisins.</p>`)}
 <div id="cb-undo"></div><div id="cb-form">Chargement de tes murs…</div><div id="cb-msg"></div><div id="cb-out"></div>`;
     const form = el.querySelector('#cb-form'), msg = el.querySelector('#cb-msg'), out = el.querySelector('#cb-out');
     const undoEl = el.querySelector('#cb-undo');
@@ -2722,14 +2723,33 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
       const dB = (v) => v.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
       const gain = (v) => { const g = v.s.db - cur.s.db; return Math.abs(g) < 0.05 ? '—' : `<span class="${g > 0 ? 'good' : 'bad'}">${g > 0 ? '+' : ''}${dB(g)}</span>`; };
       const bestKey = rows.filter((r) => r[0].startsWith('opt')).sort((a, b) => b[2].s.db - a[2].s.db)[0];
-      out.innerHTML = `<div class="wrap"><table>
+      // The answer first: the best prudent wiring, what it brings, how much
+      // there is to change; then « à fond » if it plays louder still.
+      const showKey = V.opt_safe ? 'opt_safe' : bestKey && bestKey[0];
+      const changesOf = (v) => {
+        let n = 0;
+        for (const a of res.amps) for (let ch = 0; ch < a.channels; ch++) if (!sameSig(chanSig(v.wiring, a.id, ch), chanSig(cur.wiring, a.id, ch))) n++;
+        return n;
+      };
+      const lines = [];
+      const best = showKey && V[showKey];
+      if (best) {
+        const g = best.s.db - cur.s.db, n = changesOf(best), pr = Object.keys(best.wiring.procs || {}).length;
+        const iss = issuesText(best.s);
+        lines.push(g < 0.05
+          ? { head: 'Ton câblage est déjà le meilleur trouvé.', value: `${dB(cur.s.db)} dB`, why: iss ? `Le jeu signale : ${esc(iss)}.` : '' }
+          : { head: `Recâble ton mur : il passe de ${dB(cur.s.db)} à ${dB(best.s.db)} dB à 10 m`, value: `+${dB(g)} dB`,
+            why: [n ? `${n} canal${n > 1 ? 'aux' : ''} d'ampli à changer` : 'Les canaux ne changent pas', pr ? `le processeur à régler` : '', 'réglage prudent'].filter(Boolean).join(', ') + '.' + (iss ? ` Le jeu signale : ${esc(iss)}.` : '') });
+        const full = V.opt_full;
+        if (full && full.s.db > best.s.db + 0.05) lines.push({ head: `Ou à fond : ${dB(full.s.db)} dB`, value: `+${dB(full.s.db - cur.s.db)} dB`, why: `<span class="warn">Des caissons poussés peuvent griller en teuf</span> (${full.s.pushed || 0} poussé${(full.s.pushed || 0) > 1 ? 's' : ''}). Clique « Voir » sur « Optimisé, à fond » plus bas pour le détail.` });
+      }
+      out.innerHTML = answer({ title: `Le meilleur branchement pour « ${esc(res.wall.name)} »`, lines }) + `<div id="cb-detail"></div>` + fold('Comparer avec les autres câblages', `<div class="wrap"><table>
 <thead><tr><th>Câblage</th><th class="num">dB à 10 m</th><th class="num">Gain</th><th class="num">Note</th><th>Ce que le jeu signale</th><th></th></tr></thead>
 <tbody>${rows.map(([k, label, v]) => `<tr class="${k === 'opt_safe' ? 'best' : ''}"><td>${label}</td><td class="num"><b>${dB(v.s.db)}</b></td><td class="num">${gain(v)}</td><td class="num">${v.s.quality}</td><td class="muted">${esc(issuesText(v.s)) || '—'}</td><td>${k === 'current' ? '' : `<button data-show="${k}">Voir</button>`}</td></tr>`).join('')}</tbody></table></div>
-<p class="muted">Calculé par le jeu pour le mur « ${esc(res.wall.name)} » tel qu'il est enregistré dans ton garage. À fond : des haut-parleurs poussés peuvent griller en teuf (0,4 % de risque par minute si tout le mur l'est, −1,5 dB par casse). Plus fort, c'est plus de public au-delà de 120 dB, mais aussi plus de bruit chez les voisins.</p>
-<div id="cb-detail"></div>`;
+<p class="muted">Calculé par le jeu pour le mur « ${esc(res.wall.name)} » tel qu'il est enregistré. « Voir » montre le détail d'un câblage au-dessus.</p>`);
       const detail = out.querySelector('#cb-detail');
-      out.querySelectorAll('button[data-show]').forEach((b) => { b.onclick = () => showDetail(b.dataset.show); });
-      showDetail(V.opt_safe ? 'opt_safe' : bestKey && bestKey[0]);
+      out.querySelectorAll('button[data-show]').forEach((b) => { b.onclick = () => { showDetail(b.dataset.show); detail.scrollIntoView({ block: 'start', behavior: 'smooth' }); }; });
+      showDetail(showKey);
 
       function showDetail(key) {
         const v = V[key];
@@ -2802,7 +2822,7 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
           return `<li>${esc(nm(p.id))}, « Régler » : ${p.cuts.filter((c) => set[c.key] != null).map((c) => `${CUT_FR[c.key] || c.key} <b>${set[c.key]} Hz</b> <span class="muted">(auto ${Math.round(c.autoHz)}, vert ${Math.round(c.zone.lo)}–${Math.round(c.zone.hi)})</span>`).join(' · ')}. Laisse les niveaux à 0.</li>`;
         }).join('');
         const drive = v.mode || (w.drive === 'full' ? 'full' : 'safe');
-        detail.innerHTML = `<h4>${esc(label)} : ${dB(v.s.db)} dB à 10 m</h4>
+        detail.innerHTML = `<h4>Ce qu'il faut faire — ${esc(label)} : ${dB(v.s.db)} dB à 10 m</h4>
 <div class="wrap"><table><thead><tr><th>Ampli · canal</th><th>Joue</th><th>Caissons</th><th class="num">Charge</th><th></th></tr></thead><tbody>${chRows.join('')}</tbody></table></div>
 <p><b>Courant</b></p>${power}
 <p><b>Processeur</b></p><ul>${procs || '<li class="muted">pas de processeur</li>'}</ul>
