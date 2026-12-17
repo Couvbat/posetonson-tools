@@ -2011,7 +2011,8 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
 
   views.devis = async (el) => {
     el.innerHTML = `<h3>Comparer les variantes d'une teuf</h3>
-<p class="muted">Chaque ligne est un vrai devis du jeu, comme sur l'écran « Compose ta soirée ». Rien n'est lancé, rien n'est payé.</p>
+<p class="lead">Dis quelle teuf attire le plus de monde pour ton argent : quel mur, quelle durée, annoncée ou pas.</p>
+${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Compose ta soirée ». Rien n\'est lancé, rien n\'est payé. Le coût compte l\'essence de la route et du groupe, plus l\'usure du matos ; les locations déjà payées n\'y sont pas. « Teuf déjà en cours » veut seulement dire que tu ne peux pas la lancer maintenant : le devis reste juste.</p>')}
 <div id="dv-form">Chargement de tes spots…</div><div id="dv-msg"></div><div id="dv-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
     if (!data.phone) data.phone = await api('/api/phone').catch(() => null);
@@ -2091,7 +2092,15 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
       function renderRows() {
         const avg = (r) => (r.q.expected ? (r.q.expected.min + r.q.expected.max) / 2 : 0);
         const best = rows.reduce((b, r) => (avg(r) > avg(b || r) ? r : b || r), null);
-        out.innerHTML = `<div class="wrap"><table>
+        const perG = (r) => (r.q.costCents ? avg(r) / (r.q.costCents / 100) : 0);
+        const cheap = rows.reduce((b, r) => (perG(r) > perG(b || r) ? r : b || r), null);
+        const say1 = (r) => `${esc(r.wall ? r.wall.name : r.j.w)}, ${DUR_LABEL(r.j.d)}${r.j.a ? ', annoncée' : ''}`;
+        const probsOf = (r) => [...(r.q.problems || []), ...(r.q.warnings || [])].map((p) => PROBLEM_FR[p.key || p] || p.key || p).join(', ');
+        const line = (r, lead) => ({ head: `${lead} : ${say1(r)}`, value: `${(r.q.expected || { min: 0 }).min}–${(r.q.expected || { max: 0 }).max} pers. · ${euro(r.q.costCents || 0)}`,
+          why: `${perG(r) ? perG(r).toFixed(1).replace('.', ',') + ' personnes par galette dépensée.' : ''}${probsOf(r) ? ` <span class="warn">${esc(probsOf(r))}.</span>` : ''}` });
+        const card = !best ? '' : answer({ title: rows.length < jobs.length ? `Devis ${rows.length} sur ${jobs.length}…` : 'La teuf à lancer',
+          lines: [line(best, 'Le plus de monde')].concat(cheap && cheap !== best ? [line(cheap, 'Le plus rentable')] : []) });
+        out.innerHTML = card + fold(`Les ${rows.length} devis`, `<div class="wrap"><table>
 <thead><tr><th>Mur</th><th class="num">dB</th><th>Durée</th><th>Annonce</th><th class="num">Public</th><th class="num">Coût</th><th class="num">Pers./galette</th><th>Alertes</th></tr></thead>
 <tbody>${rows.map((r) => {
           const e = r.q.expected || { min: 0, max: 0 };
@@ -2099,7 +2108,7 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
           const probs = [...(r.q.problems || []), ...(r.q.warnings || [])].map((p) => PROBLEM_FR[p.key || p] || p.key || p).join(', ');
           return `<tr class="${r === best ? 'best' : ''}"><td>${esc(r.wall ? r.wall.name : r.j.w)}</td><td class="num">${r.q.kit ? Math.round(r.q.kit.effectiveDb) : '—'}</td><td>${DUR_LABEL(r.j.d)}</td><td>${r.j.a ? 'oui' : 'non'}</td><td class="num"><b>${e.min}–${e.max}</b></td><td class="num">${euro(cost)}</td><td class="num">${cost ? (avg(r) / (cost / 100)).toFixed(1) : '—'}</td><td class="muted">${esc(probs) || '—'}</td></tr>`;
         }).join('')}</tbody></table></div>
-<p class="muted">Coût : essence de la route et du groupe, plus l'usure du matos. Les locations déjà payées n'y sont pas. « Teuf déjà en cours » veut seulement dire que tu ne peux pas la lancer maintenant : le devis reste juste.</p>`;
+<p class="muted">Coût : essence de la route et du groupe, plus l'usure du matos.</p>`, rows.length <= 5);
       }
     }
   };
@@ -2158,7 +2167,8 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
    */
   views.styles = async (el) => {
     el.innerHTML = `<h3>Quels styles jouer</h3>
-<p class="muted">Pour un spot et une durée, demande au jeu la note de musique de chaque style seul, puis des meilleures combinaisons. Ce sont des devis : rien n'est lancé. La note compte dans celle de la teuf ; le public attendu, lui, ne change pas avec les styles.</p>
+<p class="lead">Dis quels styles de musique plairont le plus au public de ton spot.</p>
+${howTo('<p>Pour un spot et une durée, le script demande au jeu la note de musique de chaque style seul, puis des meilleures combinaisons. Ce sont des devis : rien n\'est lancé. La note compte dans celle de la teuf ; le public attendu, lui, ne change pas avec les styles. « Public touché » : la part du public dont ces styles plaisent ; « en boucle » : la part du set entendue deux fois, faute de morceaux.</p>')}
 <div id="st-form">Chargement de tes spots…</div><div id="st-msg"></div><div id="st-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
     const form = el.querySelector('#st-form');
@@ -2223,14 +2233,21 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
         const sorted = [...rows].sort((a, b) => (b.f.score || 0) - (a.f.score || 0));
         const best = sorted[0];
         const tone = (s) => (s >= 80 ? 'good' : s >= 65 ? '' : s >= 55 ? 'warn' : 'bad');
-        out.innerHTML = `<div class="wrap"><table>
+        const second = sorted[1];
+        const mins0 = best && best.styles.length ? best.styles.reduce((a, s) => a + (minutes[s] || 0), 0) : null;
+        const card = !best ? '' : answer({ title: best.styles.length ? `Joue ${esc(best.styles.join(' + '))}` : 'Laisse tout ton bac',
+          lines: [{ head: `Note de musique ${best.f.score ?? '—'}${second ? `, ${Math.max(0, (best.f.score || 0) - (second.f.score || 0))} point${Math.abs((best.f.score || 0) - (second.f.score || 0)) > 1 ? 's' : ''} devant ${second.styles.length ? esc(second.styles.join(' + ')) : 'tout le bac'}` : ''}`,
+            value: `${best.f.touchedPct ?? '—'} % du public`,
+            why: `${best.f.loopsPct ? `${best.f.loopsPct} % du set en boucle. ` : ''}${mins0 != null && mins0 < dur ? `<span class="warn">Tu n'as que ${DUR_LABEL(mins0)} de ces styles pour ${DUR_LABEL(dur)} de teuf.</span> ` : ''}Mets-les dans les créneaux de ton programme, dans le jeu.` }],
+          note: go.disabled ? 'Les autres styles arrivent…' : '' });
+        out.innerHTML = card + fold(`Tous les styles essayés (${sorted.length})`, `<div class="wrap"><table>
 <thead><tr><th>Styles</th><th class="num">Note</th><th class="num">Public touché</th><th class="num">En boucle</th><th class="num">Musique dans ton bac</th></tr></thead>
 <tbody>${sorted.map((r) => {
           const mins = r.styles.length ? r.styles.reduce((a, s) => a + (minutes[s] || 0), 0) : null;
           const short = mins != null && mins < dur;
           return `<tr class="${r === best ? 'best' : ''}"><td>${r.styles.length ? esc(r.styles.join(' + ')) : '<span class="muted">aucun choix (tout le bac)</span>'}</td><td class="num ${tone(r.f.score || 0)}"><b>${r.f.score ?? '—'}</b></td><td class="num">${r.f.touchedPct ?? '—'} %</td><td class="num${r.f.loopsPct ? ' warn' : ''}">${r.f.loopsPct ?? '—'} %</td><td class="num${short ? ' warn' : ''}">${mins == null ? '—' : DUR_LABEL(mins)}${short ? ' ⚠' : ''}</td></tr>`;
         }).join('')}</tbody></table></div>
-<p class="muted">Note et public touché : la prévision du jeu, selon les goûts du public de ce spot. ⚠ : moins de musique de ces styles que la durée de la teuf. Mets les styles de la meilleure ligne dans les créneaux de ton programme, dans le jeu.</p>`;
+<p class="muted">Note et public touché : la prévision du jeu, selon les goûts du public de ce spot. ⚠ : moins de musique de ces styles que la durée de la teuf.</p>`);
       }
     };
   };
@@ -2253,7 +2270,8 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
   const NPC_PRICE_CEILING = 5;
   views.buvette = async (el) => {
     el.innerHTML = `<h3>Ta buvette suffira-t-elle ?</h3>
-<p class="muted">Compare ce que ton public attendu boira avec ce qu'il y a dans ton stand, et vérifie tes prix. Le public vient d'un devis du jeu ; la consommation, des réglages du jeu. Rien n'est acheté ni modifié.</p>
+<p class="lead">Dis si ton stand a assez à boire pour ta teuf, et si tes prix ne font pas fuir.</p>
+${howTo(`<p>Le public attendu vient d'un devis du jeu ; ce qu'il boit, des réglages du jeu. Rien n'est acheté ni modifié.</p><p>Le maximum de boissons par personne vaut pour tous les stands de la teuf ensemble : si d'autres membres du sound posent leur stand, ils se partagent la demande. Les PNJ n'achètent plus rien à ${NPC_PRICE_CEILING} fois le prix de gros, et un prix excessif fait déjà perdre des ventes en dessous : le jeu conseille 2 fois. Le choix de la boisson par chaque visiteur n'est pas connu : la rupture est comptée sur toutes les boissons du stand ensemble.</p>`)}
 <div id="bv-form">Chargement de tes spots…</div><div id="bv-msg"></div><div id="bv-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
     const form = el.querySelector('#bv-form');
@@ -2302,7 +2320,11 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
       const saloon = stands.some((s) => s.kind === 'saloon');
       const gal = (c) => (c / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-      let verdict;
+      let verdict, short;
+      if (!stands.length) short = 'Non : tu n\'as pas de stand de buvette';
+      else if (standDrinks >= need.max) short = 'Oui, assez à boire';
+      else if (standDrinks >= need.min) short = 'Juste';
+      else short = `Non : il manque ${need.min - standDrinks} à ${need.max - standDrinks} boissons`;
       if (!stands.length) verdict = `<p class="bad">Tu n'as pas de stand de buvette : les ${need.min}–${need.max} boissons que ce public achèterait partiront chez les autres stands de la teuf, ou nulle part.</p>`;
       else if (standDrinks >= need.max) verdict = `<p class="good">Assez de boissons : ${standDrinks} en stand pour ${need.min}–${need.max} achetées au plus.</p>`;
       else if (standDrinks >= need.min) verdict = `<p class="warn">Juste : ${standDrinks} boissons en stand pour ${need.min}–${need.max} achetées au plus. Avec le haut de la fourchette, rupture vers ${Math.round((standDrinks / need.max) * 100)} % de la demande.</p>`;
@@ -2323,10 +2345,14 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
         ? `<p>Produits en plus : ${xNeed.min}–${xNeed.max} envies au plus, pour ${standExtras} en stand${standExtras < xNeed.min ? ' : <span class="warn">pas assez</span>' : ''}.</p>`
         : `<p class="muted">Produits en plus (bière forte, crêpe, sandwich…) : seul un Grand Comptoir les sert. Ton stand (${esc(stands.map((s) => standName(s.kind)).join(', '))}) n'en vendra pas, même en stock.</p>`;
 
-      out.innerHTML = `<p>Public attendu <b>${pub.min}–${pub.max}</b> sur ${DUR_LABEL(dur)} : jusqu'à <b>${perVisitor.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} boisson${perVisitor > 1 ? 's' : ''}</b> par personne (${perHour.toLocaleString('fr-FR')} tentatives d'achat par heure, ${cap} au plus), soit <b>${need.min}–${need.max}</b> boissons.</p>
+      const dear = ids.filter((id) => { const c = costOf(id); const ps = stands.map((s) => s.prices && s.prices[id]).filter((x) => x != null); return c && ps.length && Math.max(...ps) / c >= NPC_PRICE_CEILING; }).map(nameOf);
+      const card = answer({ title: `Ta buvette pour ${pub.min}–${pub.max} personnes sur ${DUR_LABEL(dur)}`,
+        lines: [{ head: short, value: `${standDrinks} en stand · ${need.min}–${need.max} achetées`, why: verdict.replace(/<\/?p[^>]*>/g, '') }]
+          .concat(dear.length ? [{ head: 'Baisse tes prix', why: `<span class="bad">${esc(dear.join(', '))} : trop cher, les PNJ n'en achètent plus</span> (${NPC_PRICE_CEILING} fois le prix de gros ou plus ; le jeu conseille 2 fois).` }] : []) });
+      out.innerHTML = card + fold('Le détail : boissons, stock et prix', `<p>Public attendu <b>${pub.min}–${pub.max}</b> sur ${DUR_LABEL(dur)} : jusqu'à <b>${perVisitor.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} boisson${perVisitor > 1 ? 's' : ''}</b> par personne (${perHour.toLocaleString('fr-FR')} tentatives d'achat par heure, ${cap} au plus), soit <b>${need.min}–${need.max}</b> boissons.</p>
 ${verdict}${extras}
 <div class="wrap"><table><thead><tr><th>Produit</th><th class="num">Stand</th><th class="num">Garage</th><th class="num">Prix de gros</th><th class="num">Ton prix</th><th class="num">× gros</th><th class="num">Marge</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-<p class="muted">Le maximum de ${cap} boissons par personne vaut pour tous les stands de la teuf ensemble : si d'autres membres du sound posent leur stand, ils se partagent la demande. Les PNJ n'achètent plus rien à ${NPC_PRICE_CEILING} fois le prix de gros, et un prix excessif fait déjà perdre des ventes en dessous : le jeu conseille 2 fois. Le choix de la boisson par chaque visiteur n'est pas connu : la rupture est comptée sur toutes les boissons du stand ensemble.</p>`;
+<p class="muted">Au plus ${cap} boissons par personne, tous les stands de la teuf ensemble.</p>`);
     }
   };
 
@@ -3531,7 +3557,7 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
   const SEASON_FR = { spring: 'printemps', summer: 'été', autumn: 'automne', winter: 'hiver' };
 
   views.meteo = async (el) => {
-    el.innerHTML = `<h3>Météo de tes spots</h3><div id="mt-out">Chargement…</div>`;
+    el.innerHTML = `<h3>Météo de tes spots</h3><p class="lead">Dis quand il fera sec et doux sur tes spots, pour caler ta teuf.</p><div id="mt-out">Chargement…</div>`;
     await loadSpots();
     const zones = new Map();
     for (const s of data.spots) {
@@ -3542,6 +3568,7 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
     if (!zones.size) { el.querySelector('#mt-out').textContent = 'Aucun spot.'; return; }
     let html = '';
     let seasons = null;
+    const bestLines = [];
     for (const { spots } of zones.values()) {
       const s0 = spots[0];
       const w = await api('/api/weather' + qs({ lat: s0.lat.toFixed(3), lng: s0.lng.toFixed(3) }));
@@ -3549,6 +3576,13 @@ ${key === 'current' || !res.canEdit ? '' : `<p><button class="go" id="cb-apply">
       seasons = seasons || w.seasons;
       const here = w.here;
       const names = [...new Set(spots.map((s) => (s.result && s.result.near ? s.result.near.name : 'spot ' + s.id)))];
+      // The first slot to come that is dry and mild; else the driest.
+      const slots = [];
+      for (const d of here.days) d.parts.forEach((p, i) => { const from = d.fromMs + i * 6 * 3600e3; if (from + 6 * 3600e3 > Date.now()) slots.push({ p, from, period: ['night', 'morning', 'afternoon', 'evening'][i] }); });
+      const good = slots.find((x) => x.p.risk <= 10 && x.p.minC >= 15);
+      const pick = good || [...slots].sort((a, b) => a.p.risk - b.p.risk || b.p.minC - a.p.minC)[0];
+      if (pick) bestLines.push({ head: `${good ? 'Le meilleur créneau' : 'Pas de créneau sec et doux ; le plus sec'} : ${esc(new Date(pick.from).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' }))}, ${esc(PERIOD_FR[pick.period].toLowerCase())}`,
+        value: `${pick.p.minC} à ${pick.p.maxC} °C · ${pick.p.risk} % de pluie`, why: `Zone ${esc(here.zone)} : ${esc(names.slice(0, 4).join(', '))}${names.length > 4 ? '…' : ''}.` });
       html += `<h3 style="margin-top:12px">Zone ${esc(here.zone)} <span class="muted">· ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? '…' : ''}</span></h3>
 <p class="muted">Maintenant : ${here.now.tempC.toFixed(0)} °C${here.now.rain ? ', il pleut' : ''}${here.now.snowing ? ', il neige' : ''}.</p>
 <div class="wrap"><table class="wx"><thead><tr><th>Jour</th>${['night', 'morning', 'afternoon', 'evening'].map((p) => `<th>${PERIOD_FR[p]}</th>`).join('')}</tr></thead><tbody>
@@ -3557,8 +3591,7 @@ ${here.days.map((d) => `<tr><td style="text-align:left">${esc(new Date(d.fromMs)
     }
     const now = Date.now();
     const seasonLine = seasons ? seasons.filter((x) => x.toMs > now).map((x) => `${SEASON_FR[x.season] || x.season} ${x.fromMs <= now ? 'jusqu\'au' : 'à partir du'} ${when(x.fromMs <= now ? x.toMs : x.fromMs)}`).join(' · ') : '';
-    el.querySelector('#mt-out').innerHTML = `${seasonLine ? `<p class="muted">Saisons : ${esc(seasonLine)}</p>` : ''}${html}
-<p class="muted">Chaque case : températures mini et maxi, puis le risque de pluie. <span class="good">Vert</span> : sec (risque ≤ 10 %) et doux (mini ≥ 15 °C), le meilleur créneau pour une teuf. <span class="cool">Bleu</span> : pluie probable (≥ 50 %). Une zone météo fait 2° de latitude sur 15° de longitude, donc presque tous tes spots partagent la même.</p>`;
+    el.querySelector('#mt-out').innerHTML = `${bestLines.length ? answer({ title: 'Quand faire ta teuf', lines: bestLines }) : ''}${seasonLine ? `<p class="muted">Saisons : ${esc(seasonLine)}</p>` : ''}${fold('Les prévisions jour par jour', html + `<p class="muted">Chaque case : températures mini et maxi, puis le risque de pluie. <span class="good">Vert</span> : sec (risque ≤ 10 %) et doux (mini ≥ 15 °C), le meilleur créneau pour une teuf. <span class="cool">Bleu</span> : pluie probable (≥ 50 %). Une zone météo fait 2° de latitude sur 15° de longitude, donc presque tous tes spots partagent la même.</p>`)}`;
   };
   function wxCell(p) {
     const dry = p.risk <= 10, warm = p.minC >= 15, wet = p.risk >= 50;
