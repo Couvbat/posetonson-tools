@@ -1,9 +1,28 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.14.0
+// @version      0.15.0
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
+// Every page of the game, so a reload anywhere in it brings the toolbox back
+// (the site's other pages, sign-in, images and admin, are left alone).
 // @match        https://posetonson.com/jeu*
+// @match        https://posetonson.com/teuf/*
+// @match        https://posetonson.com/en-teuf/*
+// @match        https://posetonson.com/garage*
+// @match        https://posetonson.com/terrain*
+// @match        https://posetonson.com/terrain-sound/*
+// @match        https://posetonson.com/chez-toi*
+// @match        https://posetonson.com/depot*
+// @match        https://posetonson.com/magasin*
+// @match        https://posetonson.com/camions*
+// @match        https://posetonson.com/auto-ecole*
+// @match        https://posetonson.com/undergroundtekno*
+// @match        https://posetonson.com/lebonsound*
+// @match        https://posetonson.com/decharge*
+// @match        https://posetonson.com/catalogue*
+// @match        https://posetonson.com/classement*
+// @match        https://posetonson.com/tel/*
+// @match        https://posetonson.com/compte*
 // @run-at       document-idle
 // @sandbox      JavaScript
 // @grant        GM_xmlhttpRequest
@@ -1542,6 +1561,36 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   }
 
   /*
+   * What a party brings in. The game keeps only the last three parties in
+   * its history, so the script keeps every one it sees. The donations are
+   * worked out by the server (a minimum fee a head, then more with the mood
+   * and each one's generosity), so the forecast reads them per head off the
+   * player's own parties: the average for the middle figure, the lowest and
+   * the highest for the range, never under the minimum fee.
+   */
+  function mergeHistory(kept, items) {
+    const byId = new Map((kept || []).map((x) => [x.id, x]));
+    for (const p of items || []) {
+      const r = p && p.result;
+      if (!r || !Number.isFinite(r.visitors)) continue;
+      byId.set(p.id, { id: p.id, at: Date.parse(p.liveStartAt) || 0, durationMin: p.durationMin, visitors: r.visitors, donationsCents: r.donationsCents || 0,
+        costsCents: r.costsCents || 0, wearCents: r.wearCents || 0, finesCents: r.finesCents || 0, netCents: r.netCents, moodAvg: r.moodAvg });
+    }
+    return [...byId.values()].sort((a, b) => b.at - a.at).slice(0, 200);
+  }
+  function donationPerHead(hist, floorCents) {
+    const ok = (hist || []).filter((h) => h.visitors > 0);
+    if (!ok.length) return null;
+    const each = ok.map((h) => Math.max(floorCents, h.donationsCents / h.visitors));
+    const avg = Math.max(floorCents, ok.reduce((a, h) => a + h.donationsCents, 0) / ok.reduce((a, h) => a + h.visitors, 0));
+    return { n: ok.length, avg, lo: Math.min(...each), hi: Math.max(...each) };
+  }
+  function forecastGain(expected, costCents, per) {
+    const mid = (expected.min + expected.max) / 2;
+    return { lo: Math.round(expected.min * per.lo - costCents), mid: Math.round(mid * per.avg - costCents), hi: Math.round(expected.max * per.hi - costCents) };
+  }
+
+  /*
    * The advice: the few purchases worth reading first. The best value for
    * money within the budget, and the biggest gain too if it is not among
    * them; loudest first.
@@ -1593,7 +1642,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1674,7 +1723,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.14.0 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.15.0 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -2084,8 +2133,8 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
 
   views.devis = async (el) => {
     el.innerHTML = `<h3>Comparer les variantes d'une teuf</h3>
-<p class="lead">Dit quelle teuf attire le plus de monde pour ton argent : quel mur, quelle durée, annoncée ou pas.</p>
-${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Compose ta soirée ». Rien n\'est lancé, rien n\'est payé. Le coût compte l\'essence de la route et du groupe, plus l\'usure du matos ; les locations déjà payées n\'y sont pas. « Teuf déjà en cours » veut seulement dire que tu ne peux pas la lancer maintenant : le devis reste juste.</p>')}
+<p class="lead">Dit quelle teuf te rapportera le plus : quel mur, quelle durée, annoncée ou pas, et combien de galettes nettes.</p>
+${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Compose ta soirée ». Rien n\'est lancé, rien n\'est payé. Le coût compte l\'essence de la route et du groupe, plus l\'usure du matos ; les locations déjà payées n\'y sont pas. « Teuf déjà en cours » veut seulement dire que tu ne peux pas la lancer maintenant : le devis reste juste.</p><p>Le gain prévu, ce sont les dons du public moins le coût. Le jeu calcule les dons de son côté (au moins la PAF minimale par personne, plus selon l\'ambiance et la générosité de chacun) : le script prend donc ce que chaque personne a donné dans tes teufs passées. La moyenne donne le chiffre du milieu, ta teuf la moins et la plus généreuse donnent la fourchette. Le jeu ne montre que tes 3 dernières teufs : le script garde chacune de celles qu\'il voit, et la prévision s\'affine avec le temps. La buvette n\'est pas comptée.</p>')}
 <div id="dv-form">Chargement de tes spots…</div><div id="dv-msg"></div><div id="dv-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
     if (!data.phone) data.phone = await api('/api/phone').catch(() => null);
@@ -2145,6 +2194,13 @@ ${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Com
       go.disabled = true;
       const msg = el.querySelector('#dv-msg'), out = el.querySelector('#dv-out');
       const rows = [];
+      let done = false;
+      // What a head gives, from the parties already played (see donationPerHead).
+      const cfg = await loadConfig().catch(() => null);
+      const floor = cfgNum(cfg, 'party.donationMinPerHead', 2) * 100;
+      await refreshHistory();
+      const hist = store.get('partyHist', []);
+      const per = donationPerHead(hist, floor) || { n: 0, avg: floor, lo: floor, hi: Math.max(floor, cfgNum(cfg, 'party.donationAvg', 3.5) * 100) };
       try {
         for (const [i, j] of jobs.entries()) {
           say(msg, `Devis ${i + 1} sur ${jobs.length}…`);
@@ -2160,28 +2216,39 @@ ${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Com
         say(msg, esc(e.message), true);
       } finally {
         go.disabled = false;
+        done = true;
+        if (rows.length) renderRows();
       }
 
       function renderRows() {
         const avg = (r) => (r.q.expected ? (r.q.expected.min + r.q.expected.max) / 2 : 0);
-        const best = rows.reduce((b, r) => (avg(r) > avg(b || r) ? r : b || r), null);
-        const perG = (r) => (r.q.costCents ? avg(r) / (r.q.costCents / 100) : 0);
-        const cheap = rows.reduce((b, r) => (perG(r) > perG(b || r) ? r : b || r), null);
+        const gainOf = (r) => forecastGain(r.q.expected || { min: 0, max: 0 }, r.q.costCents || 0, per);
+        // A variant the game would refuse (too heavy for the vehicle…) is not advised.
+        const blocked = (r) => (r.q.problems || []).length > 0;
+        const pickBy = (f) => rows.filter((r) => !blocked(r)).reduce((b, r) => (!b || f(r) > f(b) ? r : b), null);
+        const best = pickBy((r) => gainOf(r).mid), most = pickBy(avg);
+        const g = (c) => `${c < 0 ? '−' : ''}${euro(Math.abs(c))} g`;
         const say1 = (r) => `${esc(r.wall ? r.wall.name : r.j.w)}, ${DUR_LABEL(r.j.d)}${r.j.a ? ', annoncée' : ''}`;
         const probsOf = (r) => [...(r.q.problems || []), ...(r.q.warnings || [])].map((p) => PROBLEM_FR[p.key || p] || p.key || p).join(', ');
-        const line = (r, lead) => ({ head: `${lead} : ${say1(r)}`, value: `${(r.q.expected || { min: 0 }).min}–${(r.q.expected || { max: 0 }).max} pers. · ${euro(r.q.costCents || 0)}`,
-          why: `${perG(r) ? perG(r).toFixed(1).replace('.', ',') + ' personnes par galette dépensée.' : ''}${probsOf(r) ? ` <span class="warn">${esc(probsOf(r))}.</span>` : ''}` });
-        const card = !best ? '' : answer({ title: rows.length < jobs.length ? `Devis ${rows.length} sur ${jobs.length}…` : 'La teuf à lancer',
-          lines: [line(best, 'Le plus de monde')].concat(cheap && cheap !== best ? [line(cheap, 'Le plus rentable')] : []) });
+        const perTxt = (c) => (c / 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+        const line = (r, lead) => {
+          const e = r.q.expected || { min: 0, max: 0 }, f = gainOf(r);
+          return { head: `${lead} : ${say1(r)}`, value: `≈ ${g(f.mid)} nets`,
+            why: `Entre ${g(f.lo)} et ${g(f.hi)} : ${e.min} à ${e.max} personnes, à environ ${perTxt(per.avg)} g par personne ${per.n ? `d'après tes ${per.n} teuf${per.n > 1 ? 's' : ''}` : '(la PAF minimale : pas encore de teuf dans ton historique)'}, moins ${g(r.q.costCents || 0)} de frais.${probsOf(r) ? ` <span class="warn">${esc(probsOf(r))}.</span>` : ''}` };
+        };
+        const lines = best ? [line(best, 'Le plus de gain')].concat(most && most !== best ? [line(most, 'Le plus de monde')] : []) : [];
+        const card = !rows.length ? '' : answer({ title: !done ? `Devis ${rows.length} sur ${jobs.length}…` : 'La teuf à lancer',
+          lines: lines.length ? lines : [{ head: 'Le jeu refuse toutes ces variantes.', why: esc(probsOf(rows[0])) }],
+          note: 'Seuls les dons sont comptés, pas la buvette. Une prévision : l\'ambiance de la teuf fait varier ce que chacun donne.' });
         out.innerHTML = card + fold(`Les ${rows.length} devis`, `<div class="wrap"><table>
-<thead><tr><th>Mur</th><th class="num">dB</th><th>Durée</th><th>Annonce</th><th class="num">Public</th><th class="num">Coût</th><th class="num">Pers./galette</th><th>Alertes</th></tr></thead>
+<thead><tr><th>Mur</th><th class="num">dB</th><th>Durée</th><th>Annonce</th><th class="num">Public</th><th class="num">Coût</th><th class="num">Gain prévu</th><th>Alertes</th></tr></thead>
 <tbody>${rows.map((r) => {
           const e = r.q.expected || { min: 0, max: 0 };
           const cost = r.q.costCents || 0;
           const probs = [...(r.q.problems || []), ...(r.q.warnings || [])].map((p) => PROBLEM_FR[p.key || p] || p.key || p).join(', ');
-          return `<tr class="${r === best ? 'best' : ''}"><td>${esc(r.wall ? r.wall.name : r.j.w)}</td><td class="num">${r.q.kit ? Math.round(r.q.kit.effectiveDb) : '—'}</td><td>${DUR_LABEL(r.j.d)}</td><td>${r.j.a ? 'oui' : 'non'}</td><td class="num"><b>${e.min}–${e.max}</b></td><td class="num">${euro(cost)}</td><td class="num">${cost ? (avg(r) / (cost / 100)).toFixed(1) : '—'}</td><td class="muted">${esc(probs) || '—'}</td></tr>`;
+          return `<tr class="${r === best ? 'best' : ''}"><td>${esc(r.wall ? r.wall.name : r.j.w)}</td><td class="num">${r.q.kit ? Math.round(r.q.kit.effectiveDb) : '—'}</td><td>${DUR_LABEL(r.j.d)}</td><td>${r.j.a ? 'oui' : 'non'}</td><td class="num"><b>${e.min}–${e.max}</b></td><td class="num">${euro(cost)}</td><td class="num">${blocked(r) ? '—' : `<b>${g(gainOf(r).mid)}</b>`}</td><td class="muted">${esc(probs) || '—'}</td></tr>`;
         }).join('')}</tbody></table></div>
-<p class="muted">Coût : essence de la route et du groupe, plus l'usure du matos.</p>`, rows.length <= 5);
+<p class="muted">Coût : essence de la route et du groupe, plus l'usure du matos. Gain prévu : public attendu × dons par personne de tes teufs passées, moins le coût.</p>`, rows.length <= 5);
       }
     }
   };
@@ -3751,6 +3818,14 @@ ${here.days.map((d) => `<tr><td style="text-align:left">${esc(new Date(d.fromMs)
 
   // Runs on every visit, without opening the panel: the badge on the button
   // says how many settings moved since the previous visit.
+  // The game shows its last three parties only: keep every one seen.
+  async function refreshHistory() {
+    try {
+      const j = await api('/api/parties/history');
+      store.set('partyHist', mergeHistory(store.get('partyHist', []), (j && j.items) || []));
+    } catch (e) { /* the forecast falls back on what is kept */ }
+  }
+
   async function checkConfig() {
     try {
       const cfg = await api('/api/config');
@@ -3811,4 +3886,5 @@ ${hist.length ? fold(`L'historique des changements (${hist.length})`, hist.map((
   };
 
   checkConfig();
+  refreshHistory();
 })();

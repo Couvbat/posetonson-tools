@@ -563,3 +563,29 @@ test('every variant of every box, with its level for 1 000 g and for 100 kg', ()
   const free = { ...origin, priceEur: null, perK: null };
   assert.equal(L.pickVariants([free, gros], { sort: 'perK' })[1], free);
 });
+
+test('the party history is kept past the three the game shows', () => {
+  const item = (id, vis, don, extra = {}) => ({ id, liveStartAt: `2026-12-${10 + id}T20:00:00Z`, durationMin: 120, placeName: 'x', result: { visitors: vis, donationsCents: don, costsCents: 100, wearCents: 50, finesCents: 0, netCents: don - 150, moodAvg: 60, ...extra } });
+  let h = L.mergeHistory([], [item(1, 100, 25000), item(2, 200, 60000)]);
+  assert.equal(h.length, 2);
+  h = L.mergeHistory(h, [item(2, 200, 60000), item(3, 300, 81000), { id: 4, result: null }]);
+  assert.deepEqual(h.map((x) => x.id), [3, 2, 1], 'newest first, no duplicate, unfinished left out');
+  assert.deepEqual(Object.keys(h[0]).sort(), ['at', 'costsCents', 'donationsCents', 'durationMin', 'finesCents', 'id', 'moodAvg', 'netCents', 'visitors', 'wearCents']);
+  assert.equal(L.mergeHistory(Array.from({ length: 250 }, (_, i) => ({ id: i, at: i })), []).length, 200);
+});
+
+test('a forecast of what a party brings in, from the quote and the history', () => {
+  const hist = [{ visitors: 100, donationsCents: 25000 }, { visitors: 300, donationsCents: 90000 }, { visitors: 0, donationsCents: 0 }];
+  const per = L.donationPerHead(hist, 200);
+  assert.equal(per.n, 2, 'a party with nobody does not count');
+  assert.equal(per.avg, 115000 / 400);
+  assert.equal(per.lo, 250);
+  assert.equal(per.hi, 300);
+  // Never under the minimum fee a head leaves.
+  assert.equal(L.donationPerHead([{ visitors: 100, donationsCents: 10000 }], 200).lo, 200);
+  assert.equal(L.donationPerHead([], 200), null);
+  const f = L.forecastGain({ min: 100, max: 200 }, 5000, per);
+  assert.equal(f.lo, 100 * 250 - 5000);
+  assert.equal(f.hi, 200 * 300 - 5000);
+  assert.equal(f.mid, Math.round(150 * per.avg - 5000));
+});
