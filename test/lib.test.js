@@ -464,7 +464,7 @@ test('the game\'s own box sheet is used when it is there', () => {
 
 test('eleven tools in four groups, and an old tab id still finds its group', () => {
   assert.deepEqual(L.GROUPS.map((g) => g.id), ['mur', 'teuf', 'spot', 'veille']);
-  assert.deepEqual(L.GROUPS.flatMap((g) => g.tabs).sort(), ['achats', 'buvette', 'cablage', 'classement', 'devis', 'meteo', 'oasis', 'spots', 'styles', 'veille', 'zones']);
+  assert.deepEqual(L.GROUPS.flatMap((g) => g.tabs).sort(), ['achats', 'buvette', 'cablage', 'classement', 'devis', 'meteo', 'oasis', 'spots', 'stack', 'styles', 'veille', 'zones']);
   assert.equal(L.groupOf('achats'), 'mur');
   assert.equal(L.groupOf('meteo'), 'teuf');
   assert.equal(L.groupOf('oasis'), 'spot');
@@ -619,7 +619,7 @@ test('two plans are the same wall whatever the order of their keys', () => {
 });
 
 test('the game modules load as modules when the page refuses code built from text', async () => {
-  const urls = { garage: 'g', fieldWall: 'w', fieldWiring: 'f', gearLevel: 'l' };
+  const urls = { garage: 'g', fieldWall: 'w', fieldWiring: 'f', gearLevel: 'l', graphics: 'gr' };
   const fromText = (u) => ({ src: 'text', u });
   const fromImport = (u) => ({ src: 'import', u });
   const csp = () => { throw new EvalError('Refused to evaluate a string as JavaScript because unsafe-eval is not allowed'); };
@@ -630,6 +630,9 @@ test('the game modules load as modules when the page refuses code built from tex
   // The level module stays optional.
   m = await L.loadGameModulesWith({ ...urls, gearLevel: undefined }, async () => csp(), async (u) => fromImport(u));
   assert.equal(m.GL, null);
+  assert.equal(m.GR.u, 'gr', 'the truck load module comes along');
+  m = await L.loadGameModulesWith({ ...urls, graphics: undefined }, async (u) => fromText(u), async (u) => fromImport(u));
+  assert.equal(m.GR, null, 'and stays optional');
   // Any other failure is not hidden.
   await assert.rejects(L.loadGameModulesWith(urls, async () => { throw new Error('garage.js : 404'); }, async (u) => fromImport(u)), /404/);
 });
@@ -657,4 +660,110 @@ test('one fix per amplifier model', () => {
   const o = (label, key, cents) => ({ label, key, cents, gain: 1, perK: 1 / (cents / 100000), issues: [], locked: false });
   const s = L.ampFixes([o('1 K2+ de plus', 'amplifier:7', 100), o('ZM → K2+', 'amplifier:7', 100), o('1 ZX7 de plus', 'amplifier:8', 200)], { issues: [weak] });
   assert.deepEqual(s.map((x) => x.label), ['1 K2+ de plus', '1 ZX7 de plus']);
+});
+
+// ---------------------------------------------------------------- Meilleur stack
+
+const VEH = {
+  van: { id: 1, model: 'Van', category: 'van', licence: 'B', gvwKg: 3000, weightKg: 1800, lengthMm: 5000, widthMm: 2000, heightMm: 2500, cargoM3: 10, bays: [{ lengthMm: 3000, widthMm: 1700, heightMm: 1800 }], fuelL100: 9, rentPerDayEur: 100, priceEur: 8000, units: 1 },
+  rigid: { id: 7, model: 'Porteur', category: 'rigid', licence: 'C1', gvwKg: 7500, weightKg: 3800, lengthMm: 7000, widthMm: 2400, heightMm: 3300, cargoM3: 30, bays: [{ lengthMm: 5000, widthMm: 2300, heightMm: 2200 }], fuelL100: 14, rentPerDayEur: 170, priceEur: 10000, units: 1 },
+  semi: { id: 15, model: 'Semi', category: 'artic', licence: 'CE', gvwKg: 40000, weightKg: 15000, lengthMm: 16000, widthMm: 2550, heightMm: 4000, cargoM3: 90, bays: [{ lengthMm: 13000, widthMm: 2450, heightMm: 2700 }], fuelL100: 30, rentPerDayEur: 650, priceEur: 39000, units: 1 },
+  small: { id: 25, model: 'Remorque bagagère', category: 'trailer', licence: 'B', gvwKg: 750, weightKg: 230, lengthMm: 2500, widthMm: 1500, heightMm: 1200, cargoM3: 2, bays: [{ lengthMm: 2000, widthMm: 1300, heightMm: 1000 }], fuelL100: null, rentPerDayEur: 25, priceEur: 1400, units: 1 },
+  plate: { id: 26, model: 'Remorque plateau', category: 'trailer', licence: 'BE', gvwKg: 3500, weightKg: 850, lengthMm: 5000, widthMm: 2200, heightMm: 2200, cargoM3: null, bays: [{ lengthMm: 4500, widthMm: 2100, heightMm: 2000 }], fuelL100: null, rentPerDayEur: 55, priceEur: 3300, units: 1 },
+  sold: { id: 99, model: 'Plus vendu', category: 'van', licence: 'B', gvwKg: 3000, weightKg: 1800, bays: [{ lengthMm: 1, widthMm: 1, heightMm: 1 }], rentPerDayEur: null, priceEur: null, units: 1 },
+};
+
+test('which licence drives what, as the game says', () => {
+  assert.ok(L.canDrive([], 'B'), 'B is held by everyone');
+  assert.ok(!L.canDrive([], 'BE'));
+  assert.ok(L.canDrive(['CE'], 'C1E') && L.canDrive(['CE'], 'B') && L.canDrive(['C'], 'C1'));
+  assert.ok(!L.canDrive(['C'], 'CE') && !L.canDrive(['C1'], 'BE') && !L.canDrive(['C1E'], 'C'));
+});
+
+test('a vehicle and its trailer, with the game rules', () => {
+  assert.equal(L.towLicence(VEH.van, VEH.small), 'B', 'a light trailer keeps the licence');
+  assert.equal(L.towLicence(VEH.van, VEH.plate), 'BE', 'over 3.5 t together: BE');
+  assert.equal(L.towLicence(VEH.rigid, VEH.plate), 'C1E');
+  assert.ok(L.canTow(VEH.van, VEH.small) && L.canTow(VEH.rigid, VEH.plate));
+  assert.ok(!L.canTow(VEH.semi, VEH.small), 'an articulated truck takes no trailer');
+  assert.ok(!L.canTow(VEH.van, { ...VEH.plate, gvwKg: 4000 }), 'no trailer heavier than the vehicle');
+  const c = L.coupleVehicles(VEH.van, VEH.plate);
+  assert.equal(c.licence, 'BE');
+  assert.equal(c.gvwKg, 6500);
+  assert.equal(c.weightKg, 2650);
+  assert.equal(c.bays.length, 2);
+  assert.equal(c.cargoM3, 10);
+});
+
+test('the vehicles a player can take: his own, rentals he can drive, with trailers', () => {
+  const opts = L.vehicleOptions({ vehicles: Object.values(VEH), rows: [{ vehicleId: 1 }, { vehicleId: 7, lentTo: 'x' }, { vehicleId: 25 }], held: [] });
+  const names = opts.map((o) => o.label);
+  assert.ok(names.includes('Van'), 'his van');
+  assert.ok(!opts.some((o) => o.label === 'Porteur' && o.owned), 'a lent truck is not his today');
+  assert.ok(!names.includes('Porteur'), 'C1 not held: no rental either');
+  assert.ok(!names.some((n) => /Semi|Plus vendu/.test(n)), 'nothing he cannot drive or rent');
+  const tow = opts.find((o) => o.label === 'Van + Remorque bagagère');
+  assert.ok(tow, 'his van with his own trailer');
+  assert.equal(tow.rentEur, 0, 'both are his');
+  assert.ok(!names.includes('Van + Remorque plateau'), 'BE not held');
+  assert.equal(opts.find((o) => o.label === 'Van').rentEur, 0);
+  const hired = L.vehicleOptions({ vehicles: Object.values(VEH), rows: [{ vehicleId: 1, mode: 'rented', dueAt: '2026-12-18T18:57:20Z' }], held: [] });
+  const h = hired.find((o) => o.label === 'Van');
+  assert.ok(h.owned && h.rented && h.rentEur === 0, 'a hire already paid is his for now, marked as hired');
+  assert.equal(hired.filter((o) => o.label === 'Van').length, 1, 'not offered twice');
+  const withC = L.vehicleOptions({ vehicles: Object.values(VEH), rows: [], held: ['CE'] });
+  const r = withC.find((o) => o.label === 'Porteur + Remorque plateau');
+  assert.ok(r && r.rentEur === 225 && r.licence === 'C1E', 'both rented, prices added');
+  assert.ok(withC.some((o) => o.label === 'Semi'));
+  assert.ok(!withC.some((o) => o.category === 'trailer'), 'a trailer alone goes nowhere');
+});
+
+test('a stack laid out in rows, low boxes at the bottom', () => {
+  const enc = { 1: { id: 1, family: 'top', widthMm: 400 }, 2: { id: 2, family: 'sub', widthMm: 700 } };
+  const p = L.stackLayout({ 'enclosure:1:5:0:6': 2, 'enclosure:2:3:0:0': 3, 'amplifier:4:0:0:0': 2, 'processor:5:0:0:0': 1, 'generator:6:0:0:0': 1 }, (id) => enc[id]);
+  assert.deepEqual(p.pieces.map((x) => x.key), ['enclosure:2:3:0:0', 'enclosure:2:3:0:0', 'enclosure:2:3:0:0', 'enclosure:1:5:0:6', 'enclosure:1:5:0:6']);
+  const subs = p.pieces.filter((x) => x.key.startsWith('enclosure:2'));
+  assert.deepEqual(subs.map((x) => x.x - subs[0].x), [0, 700, 1400], 'side by side, touching');
+  const tops = p.pieces.filter((x) => x.key.startsWith('enclosure:1'));
+  assert.equal(subs[0].x + 1050, tops[0].x + 400, 'rows share their centre');
+  assert.deepEqual(p.pieces.map((x) => x.unit), [0, 1, 2, 0, 1]);
+  assert.equal(p.items.filter((x) => x.key.startsWith('amplifier')).length, 2);
+  assert.deepEqual(p.items.filter((x) => x.key.startsWith('amplifier')).map((x) => x.y), [0, 240]);
+  assert.ok(p.items.some((x) => x.key.startsWith('generator') && x.z < -20000), 'the generator away from the wall');
+  const wide = L.stackLayout({ 'enclosure:2:3:0:0': 14 }, (id) => enc[id]);
+  const xs = wide.pieces.map((x) => x.x);
+  assert.equal(new Set(xs).size, 11, 'a row over 8 m goes on two: 11 positions, 3 boxes on top');
+});
+
+test('the game entry names the optional truck load module', () => {
+  const u = L.gameModuleUrls('x assets/garage-a1.js assets/fieldWall-b2.js assets/fieldWiring-c3.js assets/graphics-DVt6.js', 'https://posetonson.com');
+  assert.equal(u.graphics, 'https://posetonson.com/assets/graphics-DVt6.js');
+  assert.equal(L.gameModuleUrls('assets/garage-a1.js assets/fieldWall-b2.js assets/fieldWiring-c3.js', 'https://p').graphics, undefined);
+});
+
+test('the best stack for each vehicle, from all the gear down', async () => {
+  // A toy wall: each box adds 1 dB if it has an amp (one amp per 2 boxes),
+  // a generator is needed, the processor adds 2 dB. Weight decides the fit.
+  const W = { 'enclosure:1:0:0:0': 100, 'amplifier:2:0:0:0': 10, 'processor:3:0:0:0': 5, 'generator:4:0:0:0': 300 };
+  const inv = { 'enclosure:1:0:0:0': 6, 'amplifier:2:0:0:0': 2, 'processor:3:0:0:0': 1, 'generator:4:0:0:0': 1 };
+  const n = (c, k) => c[k] || 0;
+  const measure = (c) => {
+    if (!n(c, 'generator:4:0:0:0')) return null;
+    const boxes = Math.min(n(c, 'enclosure:1:0:0:0'), 2 * n(c, 'amplifier:2:0:0:0'));
+    return { db: 100 + boxes + 2 * n(c, 'processor:3:0:0:0') - 0.1 * n(c, 'amplifier:2:0:0:0'), wiring: { boxes } };
+  };
+  const weight = (c) => Object.entries(c).reduce((s, [k, q]) => s + W[k] * q, 0);
+  const fits = (v, c) => { const w = weight(c); return { ok: w <= v.max, weightKg: w, payloadKg: v.max, volumeM3: 0, usableM3: 1, tooBig: [] }; };
+  const share = (v, k) => W[k] / v.max;
+  const vehicles = [{ id: 'big', max: 5000 }, { id: 'mid', max: 640 }, { id: 'tiny', max: 200 }];
+  const r = await L.bestStack({ inv, vehicles, measure, fits, share, breathe: async () => {} });
+  const big = r.find((x) => x.vehicle.id === 'big').best;
+  assert.equal(big.db, 106 - 0.2, 'all of it: 4 boxes on 2 amps, processor');
+  assert.equal(n(big.cnt, 'enclosure:1:0:0:0'), 4, 'boxes no amp can drive are left out');
+  const mid = r.find((x) => x.vehicle.id === 'mid').best;
+  assert.ok(weight(mid.cnt) <= 640);
+  assert.equal(mid.db, 105 - 0.2, 'a box less: 3 boxes, 2 amps, the processor (625 kg)');
+  assert.deepEqual(mid.wiring, { boxes: 3 }, 'the wiring of the best is kept');
+  assert.equal(r.find((x) => x.vehicle.id === 'tiny').best, null, 'the generator alone does not fit');
+  assert.equal(n(big.cnt, 'generator:4:0:0:0'), 1);
 });

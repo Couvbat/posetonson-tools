@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.16.0
+// @version      0.17.0
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -971,7 +971,8 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     const all = async (load) => {
       const [G, FWall, FW] = await Promise.all([load(urls.garage), load(urls.fieldWall), load(urls.fieldWiring)]);
       const GL = urls.gearLevel ? await load(urls.gearLevel).catch(() => null) : null;
-      return { G, FWall, FW, GL };
+      const GR = urls.graphics ? await load(urls.graphics).catch(() => null) : null;
+      return { G, FWall, FW, GL, GR };
     };
     try { return await all(viaText); } catch (e) {
       if (!cspRefusal(e)) throw e;
@@ -989,6 +990,9 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     // about levels rather than refusing to work.
     const gl = entryText.match(/assets\/gearLevel-[\w-]+\.js/);
     if (gl) out.gearLevel = new URL('/' + gl[0], origin).href;
+    // Optional too: the truck load check (Meilleur stack).
+    const gr = entryText.match(/assets\/graphics-[\w-]+\.js/);
+    if (gr) out.graphics = new URL('/' + gr[0], origin).href;
     return out;
   }
 
@@ -1541,6 +1545,196 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
       .slice(0, 3);
   }
 
+  /*
+   * Meilleur stack: the loudest wall built from nothing with the garage's own
+   * gear, for each vehicle the player can take.
+   *
+   * Licences, trailers and vehicles follow the game's own rules (graphics and
+   * the truck recap of the editor, read 17 Dec 2026): B is held by everyone; a
+   * licence covers those listed under it; a trailer goes behind a van or a
+   * rigid truck no heavier than it, and the pair needs BE, C1E or CE once the
+   * trailer is over 750 kg (B stays B up to 3.5 t together).
+   */
+  const LICENCE_COVERS = { B: ['B'], BE: ['B', 'BE'], C1: ['B', 'C1'], C1E: ['B', 'BE', 'C1', 'C1E'], C: ['B', 'C1', 'C'], CE: ['B', 'BE', 'C1', 'C1E', 'C', 'CE'] };
+  const canDrive = (held, code) => ['B', ...(held || [])].some((h) => (LICENCE_COVERS[h] || []).includes(code));
+  const canTow = (v, t) => t.category === 'trailer' && (v.category === 'van' || v.category === 'rigid') && t.gvwKg <= v.gvwKg;
+  function towLicence(v, t) {
+    if (t.gvwKg <= 750) return v.licence;
+    const n = v.gvwKg + t.gvwKg;
+    switch (v.licence) {
+      case 'B': return n <= 3500 ? 'B' : 'BE';
+      case 'C1': return n <= 12000 ? 'C1E' : 'CE';
+      case 'C': return 'CE';
+      default: return v.licence;
+    }
+  }
+  function coupleVehicles(v, t) {
+    return Object.assign({}, v, {
+      licence: towLicence(v, t), units: (v.units || 1) + (t.units || 1), gvwKg: v.gvwKg + t.gvwKg, weightKg: v.weightKg + t.weightKg,
+      lengthMm: (v.lengthMm || 0) + (t.lengthMm || 0), widthMm: Math.max(v.widthMm || 0, t.widthMm || 0), heightMm: Math.max(v.heightMm || 0, t.heightMm || 0),
+      cargoM3: v.cargoM3 == null && t.cargoM3 == null ? null : (v.cargoM3 || 0) + (t.cargoM3 || 0), bays: [...(v.bays || []), ...(t.bays || [])],
+    });
+  }
+  /*
+   * What the player can load: his own vehicles (not those lent out), those
+   * for hire he may drive, and each of them with a trailer, his or hired.
+   * `rows` are the garage's vehicle rows ({ vehicleId, lentTo }); `rentEur`
+   * is what a day of hire costs for the parts that are not his.
+   */
+  function vehicleOptions({ vehicles, rows, held }) {
+    const mine = new Map((rows || []).filter((r) => !r.lentTo).map((r) => [r.vehicleId, r]));
+    const parts = [];
+    for (const v of vehicles || []) {
+      if (!(v.bays || []).length) continue;
+      if (mine.has(v.id)) parts.push({ v, owned: true, rented: mine.get(v.id).mode === 'rented', until: mine.get(v.id).dueAt || null });
+      else if (v.rentPerDayEur != null) parts.push({ v, owned: false });
+    }
+    const out = [];
+    const add = (vehicle, label, ps) => {
+      if (!canDrive(held, vehicle.licence)) return;
+      out.push({ key: ps.map((p) => p.v.id).join('+'), label, vehicle, licence: vehicle.licence, category: vehicle.category,
+        owned: ps.every((p) => p.owned), rented: ps.some((p) => p.rented), rentEur: ps.reduce((s, p) => s + (p.owned ? 0 : p.v.rentPerDayEur || 0), 0), parts: ps });
+    };
+    const bases = parts.filter((p) => p.v.category !== 'trailer'), trailers = parts.filter((p) => p.v.category === 'trailer');
+    for (const b of bases) {
+      add(b.v, b.v.model, [b]);
+      for (const t of trailers) if (canTow(b.v, t.v)) add(coupleVehicles(b.v, t.v), `${b.v.model} + ${t.v.model}`, [b, t]);
+    }
+    return out;
+  }
+  /*
+   * Where a stack goes: one row per model of box, touching and centred, the
+   * low boxes at the bottom (sub, kick, mid, top). The game piles pieces whose
+   * place overlaps in the order of the list, so a row wider than 8 m carries
+   * on above itself. Laid out so, the boxes of a player's own wall gave the
+   * same dB as his wall. The rack sits behind the wall, the generator 27 m
+   * away, as in the walls the game builds.
+   */
+  const STACK_CENTRE = 8464, STACK_ROW_MM = 8000;
+  const FAMILY_ORDER = { sub: 0, kick: 1, mid: 2, top: 3 };
+  function stackLayout(cnt, encOf) {
+    const kindOf = (k) => String(k).split(':')[0], idOf = (k) => Number(String(k).split(':')[1]);
+    const keys = Object.keys(cnt).filter((k) => cnt[k] > 0);
+    const encs = keys.filter((k) => kindOf(k) === 'enclosure' && encOf(idOf(k)))
+      .sort((a, b) => (FAMILY_ORDER[encOf(idOf(a)).family] ?? 9) - (FAMILY_ORDER[encOf(idOf(b)).family] ?? 9) || encOf(idOf(b)).widthMm - encOf(idOf(a)).widthMm || (a < b ? -1 : 1));
+    const pieces = [], items = [];
+    for (const k of encs) {
+      const w = encOf(idOf(k)).widthMm || 500, per = Math.max(1, Math.floor(STACK_ROW_MM / w));
+      for (let u = 0; u < cnt[k]; u += per) {
+        const n = Math.min(per, cnt[k] - u), x0 = STACK_CENTRE - (n * w) / 2;
+        for (let i = 0; i < n; i++) pieces.push({ key: k, unit: u + i, turn: 0, back: false, x: Math.round(x0 + i * w) });
+      }
+    }
+    let rackY = 0;
+    for (const k of keys) {
+      for (let u = 0; u < cnt[k]; u++) {
+        if (kindOf(k) === 'amplifier') { items.push({ key: k, unit: u, x: STACK_CENTRE - 269, z: -1635, y: rackY, turn: 180 }); rackY += 240; }
+        else if (kindOf(k) === 'processor') items.push({ key: k, unit: u, x: STACK_CENTRE + 410, z: -1620, y: 0, turn: 180 });
+        else if (kindOf(k) === 'generator') items.push({ key: k, unit: u, x: STACK_CENTRE + 24, z: -27000, y: 0, turn: 0 });
+      }
+    }
+    return { v: 2, pieces, items };
+  }
+  /*
+   * The search. Adding gear piece by piece from an empty wall stalls (a sub
+   * alone brings nothing until its amp and the processor are there: 129.0 dB
+   * against 131.3 for the player's own wall), so it goes the other way: all
+   * the gear on one generator and one processor; then, while it does not fit,
+   * off with the piece that costs the fewest dB for the room it takes; then
+   * off with what plays nothing or costs dB, on with what still fits and adds
+   * dB, other generator or processor. Each vehicle keeps the best of every
+   * stack found that fits it (a smaller truck's answer can beat the free one).
+   * measure(cnt) → { db, wiring } | null; fits(vehicle, cnt) → the game's
+   * load check; share(vehicle, key) → the room one piece takes, 0 to 1.
+   */
+  async function bestStack({ inv, vehicles, measure, fits, share, progress, breathe, now }) {
+    const clock = now || (() => Date.now());
+    const kindOf = (k) => String(k).split(':')[0];
+    const keys = Object.keys(inv).filter((k) => inv[k] > 0);
+    const gens = keys.filter((k) => kindOf(k) === 'generator'), procs = keys.filter((k) => kindOf(k) === 'processor');
+    const single = (k) => kindOf(k) === 'generator' || kindOf(k) === 'processor';
+    const memo = new Map();
+    const sig = (c) => Object.keys(c).filter((k) => c[k] > 0).sort().map((k) => k + '=' + c[k]).join(',');
+    const m = (c) => { const s = sig(c); if (!memo.has(s)) memo.set(s, measure(c)); return memo.get(s); };
+    let tick = clock();
+    const pause = async () => { if (breathe && clock() - tick > 30) { await breathe(); tick = clock(); } };
+    const ok = (v, c) => !v || fits(v, c).ok;
+    const minus = (c, k) => { const r = Object.assign({}, c); r[k] -= 1; if (!r[k]) delete r[k]; return r; };
+    const plus = (c, k) => Object.assign({}, c, { [k]: (c[k] || 0) + 1 });
+
+    async function search(v, gen, proc) {
+      let cnt = {};
+      for (const k of keys) if (!single(k)) cnt[k] = inv[k];
+      cnt[gen] = 1;
+      if (proc) cnt[proc] = 1;
+      let cur = m(cnt);
+      // Make it fit: the cheapest dB for the room freed.
+      while (!ok(v, cnt)) {
+        let pick = null;
+        for (const k of Object.keys(cnt)) {
+          if (k === gen) continue;
+          const c = minus(cnt, k), r = m(c);
+          const score = ((r ? r.db : 0) - (cur ? cur.db : 0)) / Math.max(1e-6, share(v, k));
+          if (!pick || score > pick.score) pick = { c, r, score };
+        }
+        await pause();
+        if (!pick) return null;
+        cnt = pick.c; cur = pick.r;
+      }
+      if (!cur) return null;
+      // Then better: strictly louder first; else lighter for the same dB.
+      for (;;) {
+        let up = null, same = null;
+        const tryC = (c, removal) => {
+          if (!ok(v, c)) return;
+          const r = m(c);
+          if (!r) return;
+          if (r.db > cur.db + 0.05 && (!up || r.db > up.r.db)) up = { c, r };
+          else if (removal && r.db >= cur.db - 1e-9 && !same) same = { c, r };
+        };
+        for (const k of Object.keys(cnt)) if (k !== gen) tryC(minus(cnt, k), true);
+        for (const k of keys) if (!single(k) && (cnt[k] || 0) < inv[k]) tryC(plus(cnt, k), false);
+        for (const k of keys) {
+          if (!single(k) || cnt[k]) continue;
+          const c = Object.assign({}, cnt);
+          for (const o of (kindOf(k) === 'generator' ? gens : procs)) delete c[o];
+          c[k] = 1;
+          tryC(c, false);
+        }
+        await pause();
+        const next = up || same;
+        if (!next) break;
+        cnt = next.c; cur = next.r;
+      }
+      return { cnt, db: cur.db, wiring: cur.wiring };
+    }
+
+    async function bestFor(v) {
+      let best = null;
+      for (const g of gens) for (const p of procs.length ? procs : [null]) {
+        const r = await search(v, g, p);
+        if (r && (!best || r.db > best.db)) best = r;
+      }
+      return best;
+    }
+
+    const pool = [];
+    const free = gens.length ? await bestFor(null) : null;
+    if (free) pool.push(free);
+    const out = [];
+    for (const [i, v] of (vehicles || []).entries()) {
+      if (progress) progress(i, vehicles.length, v);
+      let best = free && ok(v, free.cnt) ? free : gens.length ? await bestFor(v) : null;
+      if (best && !pool.includes(best)) pool.push(best);
+      out.push({ vehicle: v, best });
+      await pause();
+    }
+    // Each vehicle: the loudest stack found that fits it.
+    for (const o of out) for (const s of pool) if (ok(o.vehicle, s.cnt) && (!o.best || s.db > o.best.db + 1e-9)) o.best = s;
+    for (const o of out) if (o.best) o.check = fits(o.vehicle, o.best.cnt);
+    return out;
+  }
+
   // The game's save is a compare-and-set: it sends, with the new plan, a
   // fingerprint of the plan it last loaded, so a save made from a stale copy
   // is refused rather than overwriting a change made elsewhere. These are the
@@ -1584,9 +1778,9 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return Object.assign({}, plan, { wiring });
   }
 
-  // The ten tools in four groups: the wall, the party, finding a spot, the watch.
+  // The twelve tools in four groups: the wall, the party, finding a spot, the watch.
   const GROUPS = [
-    { id: 'mur', label: 'Mon mur', tabs: ['cablage', 'achats', 'classement', 'devis'] },
+    { id: 'mur', label: 'Mon mur', tabs: ['cablage', 'stack', 'achats', 'classement', 'devis'] },
     { id: 'teuf', label: 'Ma teuf', tabs: ['styles', 'buvette', 'meteo'] },
     { id: 'spot', label: 'Trouver un spot', tabs: ['spots', 'oasis', 'zones'] },
     { id: 'veille', label: 'Veille', tabs: ['veille'] },
@@ -1708,7 +1902,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -2002,6 +2196,7 @@ details.how>summary{color:#9d93b3;font-weight:500}
     ['styles', 'Styles'],
     ['buvette', 'Buvette'],
     ['cablage', 'Branchement'],
+    ['stack', 'Meilleur stack'],
     ['achats', 'Achats'],
     ['classement', 'Classement'],
     ['spots', 'Mes spots'],
@@ -2754,6 +2949,170 @@ ${list.map((r) => `<tr${can(r) ? '' : ' style="opacity:.5"'}><td>${esc(r.enc.mod
     const crafts = v.crew && v.crew.garages ? craftsOf(v.crew.garages) : (((await api('/api/garage')).garage || {}).crafts || []);
     return { plan: v.plan, crafts, canEdit: v.canEdit !== false, status: v.status };
   }
+
+  // ---------------------------------------------------------------- Meilleur stack
+
+  // A piece of gear by its name, its drivers after a box's model.
+  function gearLabel(cat, k) {
+    const p = parseGearKey(k);
+    const list = { enclosure: cat.enclosures, amplifier: cat.amplifiers, processor: cat.processors, generator: cat.generators }[p.kind] || [];
+    const it = list.find((x) => x.id === p.itemId);
+    if (!it) return k;
+    if (p.kind !== 'enclosure' || it.factoryFitted) return it.model;
+    const drv = [p.lfDriverId, p.mfDriverId, p.hfDriverId].filter(Boolean).map((id) => ((cat.drivers || []).find((x) => x.id === id) || {}).model).filter(Boolean);
+    return drv.length ? `${it.model} (${drv.join(' + ')})` : it.model;
+  }
+
+  views.stack = async (el) => {
+    el.innerHTML = `<h3>Le meilleur stack</h3>
+<p class="lead">Construit, avec le matériel de ton garage, le mur qui joue le plus fort dans chaque véhicule que tu as ou que tu peux louer avec tes permis.</p>
+${howTo(`<p>Le script part de tout ton matériel de son (caissons avec leurs HP, amplis, processeur, un groupe), locations en cours comprises. Tant que ça ne rentre pas dans le véhicule, il retire la pièce qui coûte le moins de dB pour la place qu'elle libère. Ensuite il retire ce qui ne sert à rien et rajoute ce qui fait gagner, tant que ça rentre. Chaque mur essayé est branché par le « Brancher tout » du jeu (prudent) et mesuré par son calcul.</p>
+<p>Les caissons sont posés en rangées collées et centrées, le grave en bas. Le chargement est vérifié par le jeu lui-même : poids, volume utile et taille des soutes. Les véhicules : les tiens (sauf ceux que tu as prêtés), ceux que tu peux louer avec tes permis, et chacun avec une remorque, à toi ou louée.</p>
+<p>La place du DJ est gardée : la table de mixage et les deux platines les plus légères de ton garage sont comptées dans le chargement. Elles ne sont pas posées sur le mur : ajoute-les ensuite dans « Ton terrain », avec le stand et les lumières (eux ne sont pas comptés : garde-leur de la place). Rien n'est acheté ni loué. « Créer ce mur » ajoute un nouveau mur à ton garage après ta confirmation, sans toucher aux autres.</p>`)}
+<div class="row"><button class="go" id="st-go">Chercher</button></div><div id="st-msg"></div><div id="st-out"></div>`;
+    const go = el.querySelector('#st-go'), msg = el.querySelector('#st-msg'), out = el.querySelector('#st-out');
+    const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
+    const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
+    let last = null, openKey = null;
+
+    go.onclick = async () => {
+      go.disabled = true;
+      out.innerHTML = '';
+      try {
+        say(msg, 'Chargement du calcul du jeu, de ton garage et des véhicules…');
+        const [mods, cfg, cat, g, vj, lic] = await Promise.all([loadGameModules(), loadConfig(), api('/api/catalogue'), api('/api/garage'), api('/api/vehicles'), api('/api/player/licences')]);
+        const src = (f) => Function.prototype.toString.call(f);
+        const fns = Object.values(mods.GR || {}).filter((f) => typeof f === 'function' && f.length === 2);
+        const itemsOf = fns.find((f) => /\[\.\.\.[\w$]+\.pieces,\.\.\.[\w$]+\.items\]/.test(src(f)));
+        const fitFn = fns.find((f) => /overWeight/.test(src(f)));
+        if (!itemsOf || !fitFn) throw new Error('Le jeu a changé : je ne retrouve plus sa vérification du chargement des camions. Il faut mettre le script à jour.');
+        const garage = g.garage || {};
+        const inv = {}, hired = new Set();
+        for (const x of garage.gear || []) {
+          if (!/^(enclosure|amplifier|processor|generator)$/.test(x.kind)) continue;
+          const k = gearKey(x.kind, x.itemId, x.lfDriverId, x.mfDriverId, x.hfDriverId);
+          inv[k] = (inv[k] || 0) + (x.qty || 0);
+          if (x.rental) hired.add(k);
+        }
+        if (!Object.keys(inv).some((k) => /^generator:/.test(k))) throw new Error('Ton garage n\'a pas de groupe électrogène : sans courant, aucun mur ne joue. Achète ou loue-en un, puis relance.');
+        if (!Object.keys(inv).some((k) => /^enclosure:/.test(k))) throw new Error('Ton garage n\'a aucun caisson.');
+        const held = lic.licences || [];
+        const opts = vehicleOptions({ vehicles: vj.vehicles || [], rows: garage.vehicles || [], held });
+        if (!opts.length) throw new Error('Aucun véhicule : ni dans ton garage, ni à louer avec tes permis.');
+        const d = Object.assign({}, cat, { crafts: (garage.crafts || []).filter((c) => c.ready) });
+        const encOf = (id) => (cat.enclosures || []).find((e) => e.id === id) || null;
+        const lay = (c) => stackLayout(c, encOf);
+        const B = bindGame(mods, d, lay(inv), cfg.game);
+        const measure = (c) => {
+          const gg = B.forPlan(lay(c));
+          if (!gg) return null;
+          try { const w = gg.auto('safe'); if (!w) return null; const an = gg.analyse(w); return { db: Number(an.db10) || 0, wiring: w, issues: an.issues || [] }; } catch (e) { return null; }
+        };
+        /*
+         * Room kept for the DJ: the lightest mixer and two decks of the
+         * garage go in the same vehicle, so the load check counts them (they
+         * are not put on the wall: the player places them). Not a stand: the
+         * game files tarps and stands under the same kind.
+         */
+        const lightest = (kind, n) => (garage.gear || []).filter((x) => x.kind === kind).map((x) => gearKey(x.kind, x.itemId, x.lfDriverId, x.mfDriverId, x.hfDriverId))
+          .flatMap((k) => itemsOf(d, { pieces: [], items: [{ key: k }] }).map((it) => ({ k, it })))
+          .sort((a, b) => a.it.weightKg - b.it.weightKg).slice(0, n);
+        const kept = [...lightest('mixer', 1), ...lightest('deck', 2)];
+        const keptItems = kept.map((x) => x.it);
+        const fits = (v, c) => fitFn(v, itemsOf(d, lay(c)).concat(keptItems));
+        const one = {};
+        for (const k of Object.keys(inv)) one[k] = itemsOf(d, lay({ [k]: 1 }))[0] || null;
+        const share = (v, k) => {
+          if (!one[k]) return 1e-3;
+          const f = fitFn(v, [one[k]].concat(keptItems));
+          if (f.tooBig.length) return 1e9;
+          const base = fitFn(v, keptItems);
+          return Math.max((f.weightKg - base.weightKg) / Math.max(1, f.payloadKg), (f.volumeM3 - base.volumeM3) / Math.max(0.01, f.usableM3));
+        };
+        const res = await bestStack({ inv, vehicles: opts.map((o) => o.vehicle), measure, fits, share, breathe, now: () => performance.now(),
+          progress: (i, n, v) => say(msg, `Véhicule ${i + 1} sur ${n} : ${esc(opts[i].label)}…`) });
+        say(msg, '');
+        last = { cat, held, hired, B, lay, kept: kept.map((x) => x.it.name || gearLabel(cat, x.k)), rows: opts.map((o, i) => Object.assign({}, o, res[i])) };
+        openKey = null;
+        render();
+      } catch (e) {
+        say(msg, esc(e.message), true);
+      } finally {
+        go.disabled = false;
+      }
+    };
+
+    const what = (o) => (o.owned ? (o.rented ? 'déjà loué' : 'à toi') : `${fr(o.rentEur, 0)} g/jour`);
+    const contents = (cnt) => Object.keys(cnt).sort((a, b) => ['enclosure', 'amplifier', 'processor', 'generator'].indexOf(parseGearKey(a).kind) - ['enclosure', 'amplifier', 'processor', 'generator'].indexOf(parseGearKey(b).kind))
+      .map((k) => `${cnt[k]} × ${esc(gearLabel(last.cat, k))}${last.hired.has(k) ? ' <span class="pill">loué</span>' : ''}`);
+    const load = (c) => `${fr(Math.round(c.weightKg), 0)} kg sur ${fr(Math.floor(c.payloadKg), 0)} · ${fr(c.volumeM3, 1)} m³ sur ${fr(c.usableM3, 1)}`;
+
+    function render() {
+      const db10 = (r) => (r.best ? Math.round(r.best.db * 10) : -1);
+      const rows = last.rows.slice().sort((a, b) => db10(b) - db10(a) || a.rentEur - b.rentEur || Number(b.owned) - Number(a.owned));
+      const ok = rows.filter((r) => r.best);
+      const lines = [];
+      if (ok.length) {
+        const top = ok[0].best.db;
+        // The cheapest way to the loudest sound (within 0.1 dB).
+        const loud = ok.filter((r) => r.best.db >= top - 0.1).sort((a, b) => a.rentEur - b.rentEur || Number(b.owned) - Number(a.owned))[0];
+        const nBox = (c) => Object.keys(c).filter((k) => /^enclosure:/.test(k)).reduce((s, k) => s + c[k], 0);
+        lines.push({ head: `Le plus fort : <b>${esc(loud.label)}</b> (${what(loud)})`, value: `${fr(loud.best.db, 1)} dB`, why: `${nBox(loud.best.cnt)} caissons. ${load(loud.check)}.` });
+        const mine = ok.filter((r) => r.owned)[0];
+        if (mine && mine !== loud) lines.push({ head: `Avec ${mine.rented ? 'ce que tu as déjà' : 'tes véhicules'} : <b>${esc(mine.label)}</b> (${what(mine)})`, value: `${fr(mine.best.db, 1)} dB`, why: `${nBox(mine.best.cnt)} caissons. ${load(mine.check)}.` });
+      }
+      const card = ok.length
+        ? answer({ title: 'Ton meilleur stack', lines, note: 'Clique un véhicule pour voir le mur et le créer dans ton garage.' })
+        : answer({ title: 'Aucun mur ne rentre', lines: [{ head: 'Même le groupe et un caisson ne rentrent dans aucun véhicule que tu peux prendre.', why: `Tes permis : ${esc(['B', ...last.held.filter((x) => x !== 'B')].join(', '))}.` }] });
+      const tr = (r) => {
+        const open = openKey === r.key;
+        const row = `<tr class="click" data-k="${esc(r.key)}"${open ? ' style="font-weight:bold"' : ''}><td style="white-space:normal">${esc(r.label)}</td><td>${esc(r.licence)}</td><td class="num">${what(r)}</td><td class="num">${r.best ? `<b>${fr(r.best.db, 1)} dB</b>` : '—'}</td><td class="num">${r.best ? `${pct(r.check.weightKg, r.check.payloadKg)} %` : ''}</td><td class="num">${r.best ? `${pct(r.check.volumeM3, r.check.usableM3)} %` : ''}</td></tr>`;
+        if (!open) return row;
+        if (!r.best) return row + '<tr><td colspan="6" class="muted" style="white-space:normal">Même le groupe et un caisson n\'y rentrent pas.</td></tr>';
+        const iss = issuesText(r.best);
+        return row + `<tr><td colspan="6" style="white-space:normal"><ul>${contents(r.best.cnt).map((x) => `<li>${x}</li>`).join('')}</ul>
+<p class="muted">Chargement : ${load(r.check)}. ${last.kept.length ? `Place gardée pour ${esc(last.kept.join(', '))} (comptés dans le chargement). ` : ''}Reste ${fr(Math.max(0, Math.floor(r.check.payloadKg - r.check.weightKg)), 0)} kg pour le reste (stand, lumières…).${r.parts.some((p) => p.rented && p.until) ? ` Location jusqu'au ${new Date(r.parts.find((p) => p.until).until).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : ''}</p>
+${iss ? `<p class="muted">Le jeu signale : ${esc(iss)}.</p>` : ''}
+<p><button class="go" id="st-make">Créer ce mur dans ton garage</button></p><div id="st-make-msg"></div></td></tr>`;
+      };
+      out.innerHTML = card + `<div class="wrap"><table><thead><tr><th>Véhicule</th><th>Permis</th><th class="num">Location</th><th class="num">Mur</th><th class="num">Poids</th><th class="num">Volume</th></tr></thead><tbody>${rows.map(tr).join('')}</tbody></table></div>`
+        + `<p class="muted">${rows.length} véhicules essayés avec tes permis (${esc(['B', ...last.held.filter((x) => x !== 'B')].join(', '))}). « Poids » et « Volume » : ce que le mur${last.kept.length ? ' et le matériel du DJ remplissent' : ' remplit'} du véhicule.</p>`;
+      out.querySelectorAll('tr[data-k]').forEach((t) => { t.onclick = () => { openKey = openKey === t.dataset.k ? null : t.dataset.k; render(); }; });
+      const make = out.querySelector('#st-make');
+      if (make) {
+        const r = rows.find((x) => x.key === openKey), mm = out.querySelector('#st-make-msg');
+        const name = `Stack ${r.label}`.slice(0, 40);
+        make.onclick = async () => {
+          // Two clicks: the first only says what the second will do.
+          if (make.dataset.armed !== '1') {
+            make.dataset.armed = '1';
+            make.textContent = `Confirmer : créer « ${name} » (${fr(r.best.db, 1)} dB)`;
+            say(mm, 'Ça ajoute un nouveau mur à ton garage, câblé, sans toucher à tes autres murs. Il n\'a ni platines ni table de mixage : ajoute-les dans « Ton terrain ».');
+            return;
+          }
+          make.disabled = true;
+          try {
+            say(mm, 'Création…');
+            const plan = withWiring(last.lay(r.best.cnt), r.best.wiring);
+            const j = await api('/api/garage/walls', { name, plan });
+            const walls = (j && j.walls) || ((await api('/api/garage/walls')).walls || []);
+            const w = walls.find((x) => String(x.id) === String(j && j.id)) || walls.find((x) => x.name === name);
+            let check = '';
+            if (w && w.plan) {
+              const gg = last.B.forPlan(w.plan);
+              const got = gg ? Number(gg.analyse(w.plan.wiring || {}).db10) || 0 : null;
+              check = got == null ? '' : Math.abs(got - r.best.db) < 0.05 ? ` Le jeu le calcule à <b>${fr(got, 1)} dB</b>, comme prévu.` : ` <span class="warn">Le jeu le calcule à ${fr(got, 1)} dB au lieu de ${fr(r.best.db, 1)} : ouvre-le dans « Ton terrain » et relance « Branchement » dessus.</span>`;
+            }
+            make.textContent = 'Créé';
+            say(mm, `« ${esc(name)} » est dans ton garage.${check} Ouvre-le dans « Ton terrain » pour y poser platines et table.`);
+          } catch (e) {
+            make.disabled = false;
+            say(mm, esc(e.message), true);
+          }
+        };
+      }
+    }
+  };
 
   // What the garage already holds, for a garage wall: a spare costs nothing.
   async function ownedFor(t) {
