@@ -62,10 +62,12 @@ meilleur spot…), au choix du constructeur outil par outil.
 
 ## Le bouton et le panneau
 
-- **Le bouton va dans la barre du jeu**, juste à gauche de l'icône du téléphone en haut à
-  droite (`header.gamebar`, avant `.phone-ctl`), à la même taille (36 px), pour ne plus
-  cacher les notifications. Le jeu redessine sa barre : le bouton y est remis dès qu'elle
-  change. Sur une page sans cette barre, il redevient le bouton flottant d'aujourd'hui.
+- **Le bouton va juste à gauche de l'icône du téléphone**, en haut à droite, à sa taille
+  (36 px), pour ne plus cacher les notifications. La barre n'est pas la même sur la carte
+  (`header.gamebar`) et pendant une teuf : on s'accroche donc au téléphone lui-même
+  (`.phone-ctl`, sinon le parent de `button.phone-btn`), où qu'il soit. Le jeu redessine
+  ses barres : le bouton y est remis dès que la page change. Sur une page sans téléphone,
+  il redevient le bouton flottant d'aujourd'hui.
 - **Le panneau se déplace** en le tirant par son en-tête ; sa place est retenue et il reste
   dans l'écran. Un double-clic sur l'en-tête le remet à sa place de départ.
 
