@@ -633,3 +633,28 @@ test('the game modules load as modules when the page refuses code built from tex
   // Any other failure is not hidden.
   await assert.rejects(L.loadGameModulesWith(urls, async () => { throw new Error('garage.js : 404'); }, async (u) => fromImport(u)), /404/);
 });
+
+test('the amp purchases that fix amps running short, best first', () => {
+  const weak = (amp, pct) => ({ code: 'amp.weak', values: { pct }, amp });
+  const base = { db: 130, issues: [weak('amplifier:8:0:0:0#0', 94), weak('amplifier:8:0:0:0#0', 94), weak('amplifier:5:0:0:0#0', 73)] };
+  const o = (label, key, cents, gain, issues, extra = {}) => ({ label, key, cents, gain, perK: gain / (cents / 100000), issues, locked: false, ...extra });
+  const opts = [
+    o('1 ampli A de plus', 'amplifier:1', 50000, 1.0, [weak('amplifier:8:0:0:0#0', 94)]),
+    o('1 ampli B de plus', 'amplifier:2', 90000, 1.2, []),
+    o('ZX7 → C', 'amplifier:3', 30000, 0.6, []),
+    o('1 ampli D de plus', 'amplifier:4', 10000, 2.0, [], { locked: true }),
+    o('1 caisson de plus', 'enclosure:9:1:0:0', 10000, 3.0, []),
+  ];
+  const s = L.ampFixes(opts, base);
+  assert.deepEqual(s.map((x) => x.label), ['ZX7 → C', '1 ampli B de plus', '1 ampli A de plus'], 'none left first, then dB per galette; never a box, never above the level');
+  assert.deepEqual(s.map((x) => x.weakLeft), [0, 0, 1]);
+  assert.deepEqual(L.ampFixes(opts, { db: 130, issues: [] }), [], 'nothing to fix, nothing to say');
+  assert.deepEqual(L.ampFixes([o('1 ampli A de plus', 'amplifier:1', 50000, 1, base.issues)], base), [], 'a purchase that fixes none is not a fix');
+});
+
+test('one fix per amplifier model', () => {
+  const weak = { code: 'amp.weak', values: { pct: 73 }, amp: 'a' };
+  const o = (label, key, cents) => ({ label, key, cents, gain: 1, perK: 1 / (cents / 100000), issues: [], locked: false });
+  const s = L.ampFixes([o('1 K2+ de plus', 'amplifier:7', 100), o('ZM → K2+', 'amplifier:7', 100), o('1 ZX7 de plus', 'amplifier:8', 200)], { issues: [weak] });
+  assert.deepEqual(s.map((x) => x.label), ['1 K2+ de plus', '1 ZX7 de plus']);
+});
