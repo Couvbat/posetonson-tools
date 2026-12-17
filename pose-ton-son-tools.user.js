@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.17.0
+// @version      0.17.1
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -1734,6 +1734,49 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     for (const o of out) if (o.best) o.check = fits(o.vehicle, o.best.cnt);
     return out;
   }
+  /*
+   * The search compares walls wired by the game's « Brancher tout », which is
+   * quick but not what a wall plays once Branchement has tuned it: a processor
+   * whose cuts are tuned gains more than one left in auto, so the order can
+   * flip (checked on a player's wall: 133.9 dB plain, 135.2 tuned, against
+   * 134.3 and 135.0 for the stack found without a processor). So the best
+   * stacks found, the gear of the player's own walls (cut down to what the
+   * garage holds) and each of them with a processor are tuned the way
+   * Branchement does: the `limit` loudest plain ones, and each vehicle's own
+   * best; each
+   * vehicle then takes the loudest tuned one that fits it. tune(cnt) →
+   * { db, wiring } | null.
+   */
+  async function polishStacks({ out, extras, inv, measure, fits, tune, limit = 6, progress }) {
+    const sig = (c) => Object.keys(c).filter((k) => c[k] > 0).sort().map((k) => k + '=' + c[k]).join(',');
+    const procs = Object.keys(inv).filter((k) => /^processor:/.test(k) && inv[k] > 0);
+    const seen = new Map();
+    const offer = (c) => {
+      const cnt = {};
+      for (const k of Object.keys(c)) { const n = Math.min(c[k] || 0, inv[k] || 0); if (n > 0) cnt[k] = n; }
+      if (!Object.keys(cnt).some((k) => /^generator:/.test(k)) || seen.has(sig(cnt))) return;
+      const r = measure(cnt);
+      if (r) seen.set(sig(cnt), { cnt, auto: r.db });
+    };
+    for (const c of [...out.filter((o) => o.best).map((o) => o.best.cnt), ...(extras || [])]) {
+      offer(c);
+      if (!Object.keys(c).some((k) => /^processor:/.test(k))) for (const p of procs) offer(Object.assign({}, c, { [p]: 1 }));
+    }
+    // The loudest ones, and each vehicle's own best (so every row is tuned).
+    const picks = [...seen.values()].sort((a, b) => b.auto - a.auto).slice(0, limit);
+    for (const o of out) if (o.best && !picks.some((p) => sig(p.cnt) === sig(o.best.cnt))) picks.push({ cnt: o.best.cnt, auto: o.best.db });
+    const done = [];
+    for (const [i, p] of picks.entries()) {
+      if (progress) progress(i, picks.length);
+      const t = await tune(p.cnt);
+      if (t) done.push({ cnt: p.cnt, db: t.db, wiring: t.wiring, auto: p.auto, tuned: true });
+    }
+    for (const o of out) {
+      for (const t of done) if (fits(o.vehicle, t.cnt).ok && (!o.best || !o.best.tuned || t.db > o.best.db + 1e-9)) o.best = t;
+      if (o.best) o.check = fits(o.vehicle, o.best.cnt);
+    }
+    return out;
+  }
 
   // The game's save is a compare-and-set: it sends, with the new plan, a
   // fingerprint of the plan it last loaded, so a save made from a stale copy
@@ -1902,7 +1945,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, polishStacks, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -2966,7 +3009,7 @@ ${list.map((r) => `<tr${can(r) ? '' : ' style="opacity:.5"'}><td>${esc(r.enc.mod
   views.stack = async (el) => {
     el.innerHTML = `<h3>Le meilleur stack</h3>
 <p class="lead">Construit, avec le matériel de ton garage, le mur qui joue le plus fort dans chaque véhicule que tu as ou que tu peux louer avec tes permis.</p>
-${howTo(`<p>Le script part de tout ton matériel de son (caissons avec leurs HP, amplis, processeur, un groupe), locations en cours comprises. Tant que ça ne rentre pas dans le véhicule, il retire la pièce qui coûte le moins de dB pour la place qu'elle libère. Ensuite il retire ce qui ne sert à rien et rajoute ce qui fait gagner, tant que ça rentre. Chaque mur essayé est branché par le « Brancher tout » du jeu (prudent) et mesuré par son calcul.</p>
+${howTo(`<p>Le script part de tout ton matériel de son (caissons avec leurs HP, amplis, processeur, un groupe), locations en cours comprises. Tant que ça ne rentre pas dans le véhicule, il retire la pièce qui coûte le moins de dB pour la place qu'elle libère. Ensuite il retire ce qui ne sert à rien et rajoute ce qui fait gagner, tant que ça rentre. Chaque mur essayé est branché par le « Brancher tout » du jeu (prudent) et mesuré par son calcul. Puis les 6 meilleurs, le meilleur de chaque véhicule, le matériel de tes propres murs et chacun avec ton processeur sont réglés comme le fait Branchement (prudent : câblage et coupures du processeur) : c'est ce niveau qui les classe, celui que le jeu affichera une fois le mur câblé ainsi. Un mur réglé gagne souvent 1 dB de plus qu'avec « Brancher tout », surtout avec un processeur.</p>
 <p>Les caissons sont posés en rangées collées et centrées, le grave en bas. Le chargement est vérifié par le jeu lui-même : poids, volume utile et taille des soutes. Les véhicules : les tiens (sauf ceux que tu as prêtés), ceux que tu peux louer avec tes permis, et chacun avec une remorque, à toi ou louée.</p>
 <p>La place du DJ est gardée : la table de mixage et les deux platines les plus légères de ton garage sont comptées dans le chargement. Elles ne sont pas posées sur le mur : ajoute-les ensuite dans « Ton terrain », avec le stand et les lumières (eux ne sont pas comptés : garde-leur de la place). Rien n'est acheté ni loué. « Créer ce mur » ajoute un nouveau mur à ton garage après ta confirmation, sans toucher aux autres.</p>`)}
 <div class="row"><button class="go" id="st-go">Chercher</button></div><div id="st-msg"></div><div id="st-out"></div>`;
@@ -3031,6 +3074,19 @@ ${howTo(`<p>Le script part de tout ton matériel de son (caissons avec leurs HP,
         };
         const res = await bestStack({ inv, vehicles: opts.map((o) => o.vehicle), measure, fits, share, breathe, now: () => performance.now(),
           progress: (i, n, v) => say(msg, `Véhicule ${i + 1} sur ${n} : ${esc(opts[i].label)}…`) });
+        // Your own walls are candidates too: the gear of each, as a stack.
+        const extras = [];
+        const gearOf = (plan) => { const c = {}; for (const p of [...((plan && plan.pieces) || []), ...((plan && plan.items) || [])]) if (/^(enclosure|amplifier|processor|generator):/.test(p.key)) c[p.key] = (c[p.key] || 0) + 1; return c; };
+        try { for (const w of (await api('/api/garage/walls')).walls || []) extras.push(gearOf(w.plan)); } catch (e) { /* no wall readable */ }
+        try { const a = (await api('/api/parties')).active; if (a && a.link) extras.push(gearOf((await api(`/api/parties/${encodeURIComponent(a.link)}`)).plan)); } catch (e) { /* no party */ }
+        // Then the best ones tuned the way Branchement does (prudent).
+        const tune = async (cnt) => {
+          const r = await optimiseWall({ mods, game: cfg.game, wall: { id: 'stack', name: 'stack', plan: lay(cnt) }, cat, crafts: garage.crafts || [], budgetMs: 3000, progress: () => {}, breathe, now: () => performance.now() });
+          const v = r.variants.opt_safe || r.variants.auto_safe;
+          return v && v.s ? { db: v.s.db, wiring: v.wiring } : null;
+        };
+        await polishStacks({ out: res, extras, inv, measure, fits, tune, limit: 6,
+          progress: (i, n) => say(msg, `Réglage des meilleurs murs comme Branchement : ${i + 1} sur ${n} (3 s chacun)…`) });
         say(msg, '');
         last = { cat, held, hired, B, lay, kept: kept.map((x) => x.it.name || gearLabel(cat, x.k)), rows: opts.map((o, i) => Object.assign({}, o, res[i])) };
         openKey = null;
@@ -3062,15 +3118,16 @@ ${howTo(`<p>Le script part de tout ton matériel de son (caissons avec leurs HP,
         if (mine && mine !== loud) lines.push({ head: `Avec ${mine.rented ? 'ce que tu as déjà' : 'tes véhicules'} : <b>${esc(mine.label)}</b> (${what(mine)})`, value: `${fr(mine.best.db, 1)} dB`, why: `${nBox(mine.best.cnt)} caissons. ${load(mine.check)}.` });
       }
       const card = ok.length
-        ? answer({ title: 'Ton meilleur stack', lines, note: 'Clique un véhicule pour voir le mur et le créer dans ton garage.' })
+        ? answer({ title: 'Ton meilleur stack', lines, note: 'Niveaux une fois le mur réglé comme Branchement (prudent). Clique un véhicule pour voir le mur et le créer dans ton garage, déjà câblé ainsi.' })
         : answer({ title: 'Aucun mur ne rentre', lines: [{ head: 'Même le groupe et un caisson ne rentrent dans aucun véhicule que tu peux prendre.', why: `Tes permis : ${esc(['B', ...last.held.filter((x) => x !== 'B')].join(', '))}.` }] });
       const tr = (r) => {
         const open = openKey === r.key;
-        const row = `<tr class="click" data-k="${esc(r.key)}"${open ? ' style="font-weight:bold"' : ''}><td style="white-space:normal">${esc(r.label)}</td><td>${esc(r.licence)}</td><td class="num">${what(r)}</td><td class="num">${r.best ? `<b>${fr(r.best.db, 1)} dB</b>` : '—'}</td><td class="num">${r.best ? `${pct(r.check.weightKg, r.check.payloadKg)} %` : ''}</td><td class="num">${r.best ? `${pct(r.check.volumeM3, r.check.usableM3)} %` : ''}</td></tr>`;
+        const row = `<tr class="click" data-k="${esc(r.key)}"${open ? ' style="font-weight:bold"' : ''}><td style="white-space:normal">${esc(r.label)}</td><td>${esc(r.licence)}</td><td class="num">${what(r)}</td><td class="num">${r.best ? `<b>${fr(r.best.db, 1)} dB</b>${r.best.tuned ? '' : ' <span class="pill">non réglé</span>'}` : '—'}</td><td class="num">${r.best ? `${pct(r.check.weightKg, r.check.payloadKg)} %` : ''}</td><td class="num">${r.best ? `${pct(r.check.volumeM3, r.check.usableM3)} %` : ''}</td></tr>`;
         if (!open) return row;
         if (!r.best) return row + '<tr><td colspan="6" class="muted" style="white-space:normal">Même le groupe et un caisson n\'y rentrent pas.</td></tr>';
         const iss = issuesText(r.best);
         return row + `<tr><td colspan="6" style="white-space:normal"><ul>${contents(r.best.cnt).map((x) => `<li>${x}</li>`).join('')}</ul>
+<p class="muted">${r.best.tuned ? `Avec le « Brancher tout » du jeu : ${fr(r.best.auto, 1)} dB ; réglé comme Branchement : ${fr(r.best.db, 1)} dB.` : 'Niveau avec le « Brancher tout » du jeu : ce mur n\'a pas été réglé (seuls les meilleurs le sont). Passe-le dans Branchement après l\'avoir créé.'}</p>
 <p class="muted">Chargement : ${load(r.check)}. ${last.kept.length ? `Place gardée pour ${esc(last.kept.join(', '))} (comptés dans le chargement). ` : ''}Reste ${fr(Math.max(0, Math.floor(r.check.payloadKg - r.check.weightKg)), 0)} kg pour le reste (stand, lumières…).${r.parts.some((p) => p.rented && p.until) ? ` Location jusqu'au ${new Date(r.parts.find((p) => p.until).until).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : ''}</p>
 ${iss ? `<p class="muted">Le jeu signale : ${esc(iss)}.</p>` : ''}
 <p><button class="go" id="st-make">Créer ce mur dans ton garage</button></p><div id="st-make-msg"></div></td></tr>`;

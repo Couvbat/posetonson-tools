@@ -767,3 +767,34 @@ test('the best stack for each vehicle, from all the gear down', async () => {
   assert.equal(r.find((x) => x.vehicle.id === 'tiny').best, null, 'the generator alone does not fit');
   assert.equal(n(big.cnt, 'generator:4:0:0:0'), 1);
 });
+
+test('the best stacks ranked once tuned, like Branchement does', async () => {
+  // A: louder with the plain wiring; B (A with the processor) louder once tuned.
+  const A = { 'enclosure:1:0:0:0': 4, 'generator:4:0:0:0': 1 };
+  const P = 'processor:3:0:0:0';
+  const inv = { 'enclosure:1:0:0:0': 6, 'generator:4:0:0:0': 1, [P]: 1 };
+  const auto = (c) => 100 + (c['enclosure:1:0:0:0'] || 0) - (c[P] ? 0.2 : 0);
+  const measure = (c) => ({ db: auto(c), wiring: 'auto' });
+  const tuned = [];
+  const tune = async (c) => { tuned.push(c); return { db: auto(c) + (c[P] ? 1.3 : 0.5), wiring: 'tuned' }; };
+  const fits = (v, c) => ({ ok: (c['enclosure:1:0:0:0'] || 0) <= v.max });
+  const out = [{ vehicle: { max: 4 }, best: { cnt: A, db: 104, wiring: 'auto' } }, { vehicle: { max: 0 }, best: null }];
+  const wallOfMine = { 'enclosure:1:0:0:0': 9, 'generator:4:0:0:0': 1, [P]: 1 };
+  await L.polishStacks({ out, extras: [wallOfMine], inv, measure, fits, tune, limit: 6 });
+  const b = out[0].best;
+  assert.equal(b.tuned, true);
+  assert.equal(b.cnt[P], 1, 'the processor variant wins once tuned');
+  assert.equal(b.db, 103.8 + 1.3);
+  assert.equal(b.auto, 103.8);
+  assert.equal(b.wiring, 'tuned');
+  assert.ok(tuned.every((c) => c['enclosure:1:0:0:0'] <= 6), 'a wall of mine is cut down to what the garage holds');
+  assert.equal(out[1].best, null, 'nothing fits: still nothing');
+  const keys = tuned.map((c) => JSON.stringify(c));
+  assert.equal(new Set(keys).size, keys.length, 'each stack tuned once');
+  // limit 1: the loudest plain one, and still each vehicle's own best.
+  tuned.length = 0;
+  const out2 = [{ vehicle: { max: 4 }, best: { cnt: A, db: 104, wiring: 'auto' } }];
+  await L.polishStacks({ out: out2, extras: [], inv, measure, fits, tune, limit: 1 });
+  assert.ok(tuned.some((c) => JSON.stringify(c) === JSON.stringify(A)), 'the vehicle best is tuned even past the limit');
+  assert.equal(out2[0].best.tuned, true);
+});
