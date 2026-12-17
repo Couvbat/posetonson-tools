@@ -462,9 +462,9 @@ test('the game\'s own box sheet is used when it is there', () => {
   assert.equal(spec(enc, ref, ref).sensitivityDb, 42);
 });
 
-test('ten tools in four groups, and an old tab id still finds its group', () => {
+test('eleven tools in four groups, and an old tab id still finds its group', () => {
   assert.deepEqual(L.GROUPS.map((g) => g.id), ['mur', 'teuf', 'spot', 'veille']);
-  assert.deepEqual(L.GROUPS.flatMap((g) => g.tabs).sort(), ['achats', 'buvette', 'cablage', 'devis', 'meteo', 'oasis', 'spots', 'styles', 'veille', 'zones']);
+  assert.deepEqual(L.GROUPS.flatMap((g) => g.tabs).sort(), ['achats', 'buvette', 'cablage', 'classement', 'devis', 'meteo', 'oasis', 'spots', 'styles', 'veille', 'zones']);
   assert.equal(L.groupOf('achats'), 'mur');
   assert.equal(L.groupOf('meteo'), 'teuf');
   assert.equal(L.groupOf('oasis'), 'spot');
@@ -515,4 +515,51 @@ test('the wiring verdict never advises something quieter than the wall as it is'
   assert.deepEqual(L.wiringVerdict(131, 130, 132), { kind: 'louder', show: 'opt_full', full: true });
   // Nothing better.
   assert.deepEqual(L.wiringVerdict(130, 130.02, null), { kind: 'same', show: 'current', full: false });
+});
+
+test('every variant of every box, with its level for 1 000 g and for 100 kg', () => {
+  const drivers = [
+    { id: 1, model: 'Plan 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 97, powerAesW: 500, impedanceOhm: 8, priceEur: 100, weightKg: 5 },
+    { id: 2, model: 'Gros 15', kind: 'woofer', sizeIn: 15, sensitivityDb: 98, powerAesW: 1600, impedanceOhm: 8, priceEur: 300, weightKg: 10 },
+    { id: 3, model: 'Usine 12', kind: 'woofer', sizeIn: 12, sensitivityDb: 99, powerAesW: 1000, impedanceOhm: 8, priceEur: 0, weightKg: 4, factoryOnly: true },
+  ];
+  const bass = { id: 9, model: 'Bass', family: 'sub', lfSizeIn: 15, lfCount: 2, lfWiring: 'parallel', sensitivityDb: 103, lfRefDriverId: 1, compatibleDriverIds: [], priceEur: 800, weightKg: 40 };
+  const top = { id: 8, model: 'Top', family: 'top', lfSizeIn: 12, lfCount: 1, sensitivityDb: 100, lfRefDriverId: 3, factoryFitted: true, priceEur: 500, weightKg: 20 };
+  const cat = { drivers, enclosures: [bass, top] };
+  const rows = L.rankVariants(cat, L.findCabSpec({}, cat, 3));
+  assert.equal(rows.length, 3);
+  const origin = rows.find((r) => r.enc.id === 9 && r.origin);
+  // The box's own price and weight plus its two drivers.
+  assert.equal(origin.priceEur, 1000);
+  assert.equal(origin.weightKg, 50);
+  assert.ok(Math.abs(origin.maxSpl - (103 + 10 * Math.log10(1000))) < 1e-9);
+  assert.ok(Math.abs(origin.perK - (origin.maxSpl + 10 * Math.log10(1000 / 1000))) < 1e-9);
+  assert.ok(Math.abs(origin.perKg - (origin.maxSpl + 10 * Math.log10(100 / 50))) < 1e-9);
+  const gros = rows.find((r) => r.driver.id === 2);
+  assert.equal(gros.origin, false);
+  assert.equal(gros.fit, 'other');
+  assert.ok(Math.abs(gros.gain - (gros.maxSpl - origin.maxSpl)) < 1e-9);
+  const fac = rows.find((r) => r.enc.id === 8);
+  assert.equal(fac.origin, true, 'a factory box is its own origin');
+  // A factory box's price and weight already hold its drivers (the game's sheet).
+  assert.equal(fac.weightKg, 20);
+  assert.equal(fac.priceEur, 500);
+  // The level to buy it, from the game's rule, by the full gear key.
+  const leveled = L.rankVariants(cat, L.findCabSpec({}, cat, 3), (key) => (key === 'enclosure:9:2:0:0' ? 12 : 3));
+  assert.equal(leveled.find((r) => r.driver.id === 2).level, 12);
+  assert.equal(leveled.find((r) => r.driver.id === 1).level, 3);
+  assert.equal(rows[0].level, null, 'unknown without the rule');
+
+  // Only the best and the origin of each box, by the sort in use.
+  const byMax = L.pickVariants(rows, { sort: 'maxSpl', onlyBest: true });
+  assert.deepEqual(byMax.map((r) => `${r.enc.id}:${r.driver.id}`), ['9:2', '9:1', '8:3']);
+  const byPrice = L.pickVariants(rows, { sort: 'perK', onlyBest: true });
+  assert.ok(byPrice.every((r, i, a) => i === 0 || a[i - 1].perK >= r.perK), 'sorted by the chosen measure');
+  // The origin shows once even when it is the best.
+  assert.equal(L.pickVariants(rows, { sort: 'perK', onlyBest: true }).filter((r) => r.enc.id === 8).length, 1);
+  assert.equal(L.pickVariants(rows, { sort: 'maxSpl', onlyBest: false }).length, 3);
+  assert.deepEqual(L.pickVariants(rows, { sort: 'maxSpl', family: 'top' }).map((r) => r.enc.id), [8]);
+  // No price: no level for 1 000 g, sorted last.
+  const free = { ...origin, priceEur: null, perK: null };
+  assert.equal(L.pickVariants([free, gros], { sort: 'perK' })[1], free);
 });

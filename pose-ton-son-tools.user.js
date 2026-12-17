@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.13.0
+// @version      0.14.0
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // @match        https://posetonson.com/jeu*
 // @run-at       document-idle
@@ -1250,6 +1250,10 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
         impedanceOhm: enc.lfWiring === 'parallel' ? lf.impedanceOhm / n : lf.impedanceOhm * n,
         powerAesW: n * lf.powerAesW,
         sensitivityDb: enc.sensitivityDb + (lf.sensitivityDb - lfRef.sensitivityDb) - (fit === 'other' ? loss : 0),
+        // As the game's sheet: the bare box plus its low drivers; a factory
+        // box's own figures already hold them.
+        priceEur: enc.priceEur == null ? null : enc.priceEur + (enc.factoryFitted ? 0 : n * (lf.priceEur || 0)),
+        weightKg: enc.weightKg == null ? null : enc.weightKg + (enc.factoryFitted ? 0 : n * (lf.weightKg || 0)),
         fit,
       };
     };
@@ -1281,6 +1285,51 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     const now = rows.find((r) => r.current);
     for (const r of rows) r.gain = now ? r.maxSpl - now.maxSpl : 0;
     return rows.sort((a, b) => b.maxSpl - a.maxSpl || a.impedanceOhm - b.impedanceOhm);
+  }
+
+  /*
+   * The ranking: every box of the catalogue with every low driver that goes
+   * in it, from the game's own sheet. Beside the loudest it can play, what
+   * 1 000 galettes and 100 kg of it would play: two identical boxes are
+   * +3 dB, so a big dear box and two small ones compare. Amplifiers,
+   * impedance and the wall's balance are not in it; Achats measures those.
+   */
+  const perOf = (spl, amount, unit) => (amount > 0 ? spl + 10 * Math.log10(unit / amount) : null);
+  function rankVariants(cat, spec, need = null) {
+    const drivers = cat.drivers || [];
+    const byId = (id) => drivers.find((d) => d.id === id) || null;
+    const rows = [];
+    for (const enc of cat.enclosures || []) {
+      const lfRef = byId(enc.lfRefDriverId);
+      if (!lfRef) continue;
+      const hf = byId(enc.hfRefDriverId), mf = byId(enc.mfRefDriverId);
+      const mine = [];
+      for (const d of drivers) {
+        if (!driverFits(enc, 'lf', d)) continue;
+        const sh = spec(enc, d, lfRef, hf, mf);
+        if (!sh) continue;
+        const maxSpl = maxSplOf(sh), priceEur = Number.isFinite(sh.priceEur) ? sh.priceEur : null, weightKg = Number.isFinite(sh.weightKg) ? sh.weightKg : null;
+        const lv = need ? need(gearKey('enclosure', enc.id, d.id, enc.mfRefDriverId, enc.hfRefDriverId)) : null;
+        mine.push({ enc, driver: d, fit: sh.fit, origin: d.id === enc.lfRefDriverId, level: Number.isFinite(lv) ? lv : null, sensitivityDb: sh.sensitivityDb, powerAesW: sh.powerAesW, impedanceOhm: sh.impedanceOhm,
+          maxSpl, priceEur, weightKg, perK: perOf(maxSpl, priceEur, 1000), perKg: perOf(maxSpl, weightKg, 100) });
+      }
+      const o = mine.find((r) => r.origin);
+      for (const r of mine) r.gain = o ? r.maxSpl - o.maxSpl : 0;
+      rows.push(...mine);
+    }
+    return rows;
+  }
+  // The rows to show: one family or all, sorted by one measure (no figure
+  // last), and with onlyBest each box's origin and its best by that measure.
+  function pickVariants(rows, { sort = 'maxSpl', family = null, onlyBest = false } = {}) {
+    const val = (r) => (r[sort] == null ? -Infinity : r[sort]);
+    let list = rows.filter((r) => !family || r.enc.family === family);
+    if (onlyBest) {
+      const best = new Map();
+      for (const r of list) { const b = best.get(r.enc.id); if (!b || val(r) > val(b)) best.set(r.enc.id, r); }
+      list = list.filter((r) => r.origin || best.get(r.enc.id) === r);
+    }
+    return list.sort((a, b) => val(b) - val(a) || a.enc.model.localeCompare(b.enc.model));
   }
 
   /*
@@ -1452,7 +1501,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
 
   // The ten tools in four groups: the wall, the party, finding a spot, the watch.
   const GROUPS = [
-    { id: 'mur', label: 'Mon mur', tabs: ['cablage', 'achats', 'devis'] },
+    { id: 'mur', label: 'Mon mur', tabs: ['cablage', 'achats', 'classement', 'devis'] },
     { id: 'teuf', label: 'Ma teuf', tabs: ['styles', 'buvette', 'meteo'] },
     { id: 'spot', label: 'Trouver un spot', tabs: ['spots', 'oasis', 'zones'] },
     { id: 'veille', label: 'Veille', tabs: ['veille'] },
@@ -1544,7 +1593,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -1625,7 +1674,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
   // it asks clients to name themselves, so the script does. Measured: the
   // same query is refused with no User-Agent and accepted with this one.
   const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-  const OVERPASS_UA = 'posetonson-tools/0.13.0 (userscript Tampermonkey)';
+  const OVERPASS_UA = 'posetonson-tools/0.14.0 (userscript Tampermonkey)';
   class OverpassError extends Error {
     constructor(message, final) { super(message); this.final = final; }
   }
@@ -1836,6 +1885,7 @@ details.how>summary{color:#9d93b3;font-weight:500}
     ['buvette', 'Buvette'],
     ['cablage', 'Branchement'],
     ['achats', 'Achats'],
+    ['classement', 'Classement'],
     ['spots', 'Mes spots'],
     ['oasis', 'Oasis'],
     ['zones', 'Zones'],
@@ -2378,6 +2428,61 @@ ${verdict}${extras}
 <div class="wrap"><table><thead><tr><th>Produit</th><th class="num">Stand</th><th class="num">Garage</th><th class="num">Prix de gros</th><th class="num">Ton prix</th><th class="num">× gros</th><th class="num">Marge</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
 <p class="muted">Au plus ${cap} boissons par personne, tous les stands de la teuf ensemble.</p>`);
     }
+  };
+
+  // ---------------------------------------------------------------- Classement
+
+  const FAMILY_FR = { sub: 'Sub', kick: 'Kick', mid: 'Médium', top: 'Tête', full: 'Complet' };
+  views.classement = async (el) => {
+    el.innerHTML = `<h3>Le classement des caissons</h3>
+<p class="lead">Classe toutes les variantes de caissons du jeu, HP compris, et dit lesquelles tu peux acheter.</p>
+${howTo(`<p>Chaque caisson du magasin est essayé avec chaque HP de grave qui s'y monte, avec la fiche que le garage du jeu lui donne : sensibilité (−3 dB « hors plan »), puissance, prix et poids. Trois mesures :</p>
+<ul><li><b>Niveau max</b> : sensibilité + puissance en dB, ce que ce caisson peut jouer seul.</li>
+<li><b>dB pour 1 000 g</b> : ce que joueraient 1 000 galettes de ce caisson. Deux caissons identiques font +3 dB : c'est ce qui compare un gros caisson cher à deux petits.</li>
+<li><b>dB pour 100 kg</b> : la même chose pour le poids dans le camion.</li></ul>
+<p>Ces mesures ne comptent ni les amplis, ni l'impédance, ni l'équilibre du mur : « Achats » mesure ce qu'un caisson rapporte vraiment sur ton mur. Le classement est refait à chaque ouverture, depuis le catalogue du jeu : un nouveau caisson ou une fiche modifiée y apparaît tout seul.</p>`)}
+<div id="cl-msg">Chargement du catalogue…</div><div id="cl-out"></div>`;
+    const msg = el.querySelector('#cl-msg'), out = el.querySelector('#cl-out');
+    const [cat, cfg] = await Promise.all([api('/api/catalogue'), loadConfig()]);
+    let xp = null;
+    try { const p = (await api('/api/player')).player; if (typeof p.xp === 'number') xp = p.xp; } catch (e) { /* level unknown */ }
+    const off = Number((cfg.game || {})['sound.offPlanDb']);
+    let mods = null;
+    try { mods = await loadGameModules(); } catch (e) { /* the sheet's own rule below, levels unknown */ }
+    const lv = mods ? findLevels(mods, cat) : {};
+    const myLevel = lv.mine && xp != null ? lv.mine(xp) : null;
+    const rows = rankVariants(cat, findCabSpec(mods ? mods.G : {}, cat, off), lv.need || null);
+    say(msg, mods ? '' : 'Le calcul du jeu n\'a pas pu être chargé : fiches recalculées par le script, niveaux inconnus.', !mods);
+    const st = Object.assign({ sort: 'maxSpl', family: null, onlyBest: true }, store.get('classement', {}));
+    const fr = (v, d = 1) => (v == null ? '—' : v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }));
+    const can = (r) => r.level == null || myLevel == null || r.level <= myLevel;
+    const MEAS = { maxSpl: 'niveau max', perK: 'dB pour 1 000 g', perKg: 'dB pour 100 kg' };
+    const name = (r) => `${esc(r.enc.model)}${r.origin ? '' : ` avec ${esc(r.driver.model)}`}`;
+    const draw = () => {
+      store.set('classement', st);
+      const list = pickVariants(rows, st);
+      const buyable = list.filter(can);
+      const sentence = (r) => {
+        const o = !r.origin && rows.find((q) => q.enc === r.enc && q.origin);
+        return { head: name(r), value: `${fr(r[st.sort])} dB`,
+          why: `${fr(r.maxSpl)} dB max, ${r.priceEur != null ? r.priceEur.toLocaleString('fr-FR') + ' g' : 'prix inconnu'}, ${fr(r.weightKg, 0)} kg.${o ? ` ${r.gain >= 0 ? `${fr(r.gain)} dB de plus` : `${fr(-r.gain)} dB de moins`} que d'origine${r.fit === 'other' ? ', même hors plan' : ''}.` : ''}${r.level != null ? ` Niveau ${r.level}.` : ''}` };
+      };
+      const card = answer({ title: `Les meilleurs caissons, en ${MEAS[st.sort]}${myLevel != null ? ` — ceux que tu peux acheter (niveau ${myLevel})` : ''}`,
+        lines: buyable.slice(0, 3).map(sentence),
+        note: myLevel != null && list[0] && !can(list[0]) ? `Au-dessus de ton niveau, le premier est ${name(list[0])} (niveau ${list[0].level}) : ${fr(list[0][st.sort])} dB.` : '' });
+      const th = (k, t) => `<th class="num sort" data-sort="${k}">${t}${st.sort === k ? ' ▾' : ''}</th>`;
+      const pill = (k, t) => `<button class="ghost" data-fam="${k || ''}"${st.family === k ? ' style="border-color:#c4f82a;color:#fff"' : ''}>${t}</button>`;
+      out.innerHTML = card + `<div class="row">${pill(null, 'Tout')}${Object.entries(FAMILY_FR).map(([k, t]) => pill(k, t)).join('')}</div>
+<div class="row"><label><input type="checkbox" id="cl-best"${st.onlyBest ? ' checked' : ''}> Seulement la meilleure variante et l'origine de chaque caisson</label></div>
+<div class="wrap"><table><thead><tr><th>Caisson</th><th>HP de grave</th>${th('maxSpl', 'Niveau max')}${th('perK', 'dB / 1 000 g')}${th('perKg', 'dB / 100 kg')}<th class="num">Prix</th><th class="num">Poids</th><th class="num">Niveau</th></tr></thead><tbody>
+${list.map((r) => `<tr${can(r) ? '' : ' style="opacity:.5"'}><td>${esc(r.enc.model)} <span class="muted">${esc(FAMILY_FR[r.enc.family] || r.enc.family || '')}</span></td><td>${esc(r.driver.model)} ${r.origin ? '<span class="pill">origine</span>' : r.fit === 'other' ? '<span class="pill warn">hors plan</span>' : ''}${!r.origin && Math.abs(r.gain) >= 0.05 ? ` <span class="${r.gain > 0 ? 'good' : 'bad'}">${r.gain > 0 ? '+' : '−'}${fr(Math.abs(r.gain))}</span>` : ''}</td><td class="num">${fr(r.maxSpl)}</td><td class="num">${fr(r.perK)}</td><td class="num">${fr(r.perKg)}</td><td class="num">${r.priceEur != null ? r.priceEur.toLocaleString('fr-FR') + ' g' : '—'}</td><td class="num">${fr(r.weightKg, 0)} kg</td><td class="num ${can(r) ? 'good' : 'bad'}">${r.level ?? '—'}</td></tr>`).join('')}
+</tbody></table></div>
+<p class="muted">${list.length} variantes. ${myLevel != null ? `Niveau en <span class="good">vert</span> : tu peux l'acheter (tu es niveau ${myLevel}) ; les lignes pâles demandent un niveau plus haut. ` : ''}Clique un titre de mesure pour trier. Le chiffre vert ou rouge à côté d'un HP : l'écart de niveau max avec l'origine.</p>`;
+      out.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { st.sort = b.dataset.sort; draw(); }; });
+      out.querySelectorAll('[data-fam]').forEach((b) => { b.onclick = () => { st.family = b.dataset.fam || null; draw(); }; });
+      out.querySelector('#cl-best').onchange = (e) => { st.onlyBest = e.target.checked; draw(); };
+    };
+    draw();
   };
 
   // ---------------------------------------------------------------- Branchement
