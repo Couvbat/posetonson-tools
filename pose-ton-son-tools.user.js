@@ -1382,7 +1382,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
           const a = gearKey('enclosure', e.id, ids.lfDriverId, ids.mfDriverId, ids.hfDriverId);
           const dk = gearKey('driver', dv.id), each = price(dk), count = n * per;
           const off = way === 'lf' && fitOf(e, dv) === 'other';
-          add({ kind: 'hp', label: `${n} ${nameOf(k)} : ${count} × ${dv.model} à la place${off ? ' (hors plan)' : ''}`, key: dk, box: a, count,
+          add({ kind: 'hp', from: k, boxes: n, label: `${n} ${nameOf(k)} : ${count} × ${dv.model} à la place${off ? ' (hors plan)' : ''}`, key: dk, box: a, count,
             cents: each == null ? (owned && (owned[dk] || 0) >= count ? 0 : null) : each * count,
             plan: withPieces(pieces.map((p) => (p.key === k ? Object.assign({}, p, { key: a }) : p))) });
         }
@@ -1422,7 +1422,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
         // Spares in the garage are not bought again: only the rest is paid.
         const used = Math.min(spare, c.count), cents = Math.round((c.cents / c.count) * (c.count - used));
         const gain = m.db - base.db;
-        out.push({ kind: c.kind, label: c.label, key: c.key, count: c.count, cents, db: m.db, gain, perK: cents > 0 ? gain / (cents / 100000) : Infinity, spare: used,
+        out.push({ kind: c.kind, label: c.label, key: c.key, from: c.from, box: c.box, boxes: c.boxes, count: c.count, cents, db: m.db, gain, perK: cents > 0 ? gain / (cents / 100000) : Infinity, spare: used,
           level: need, locked: need != null && myLevel != null && need > myLevel, newIssues: m.issues.filter((x) => !had.has(x.code)) });
       }
       if (now() - tick > 30) { if (progress) progress(`${i + 1} achats essayés sur ${cands.length}…`, ((i + 1) / cands.length) * 100); if (breathe) await breathe(); tick = now(); }
@@ -1478,7 +1478,59 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { x: c(pos.x, view.w - 120), y: c(pos.y, view.h - 40) };
   }
 
-  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
+  /*
+   * The advice: the few purchases worth reading first. The best value for
+   * money within the budget, and the biggest gain too if it is not among
+   * them; loudest first.
+   */
+  function pickAdvice(options, budgetCents, showLocked, n = 3) {
+    const fits = (options || []).filter((o) => o.cents <= budgetCents && (showLocked || !o.locked));
+    if (!fits.length) return [];
+    const pick = [...fits].sort((a, b) => b.perK - a.perK).slice(0, n);
+    const big = fits.reduce((a, b) => (b.gain > a.gain ? b : a));
+    if (!pick.includes(big)) pick[pick.length - 1] = big;
+    return [...new Set(pick)].sort((a, b) => b.gain - a.gain);
+  }
+
+  // One purchase said in words: what to do, and why it plays louder.
+  function adviceText(o, ctx) {
+    const cat = ctx.cat || {}, loss = Number.isFinite(ctx.offPlanDb) ? ctx.offPlanDb : 3;
+    const f1 = (v) => v.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const drv = (id) => (cat.drivers || []).find((d) => d.id === id) || null;
+    const why = [`Ton mur passerait à ${f1(o.db)} dB.`];
+    let head;
+    if (o.kind === 'hp' && o.from) {
+      const was = parseGearKey(o.from), now = parseGearKey(o.box || o.from), enc = (cat.enclosures || []).find((e) => e.id === was.itemId) || {};
+      const way = WAYS.find((w) => was[`${w}DriverId`] !== now[`${w}DriverId`]) || 'lf';
+      const oldD = drv(was[`${way}DriverId`]), newD = drv(now[`${way}DriverId`]) || drv(parseGearKey(o.key).itemId) || {};
+      const n = o.boxes || Math.max(1, Math.round(o.count / Math.max(1, wayCount(enc, way))));
+      const what = way === 'lf' ? 'les HP' : way === 'mf' ? 'les médiums' : 'les moteurs d\'aigu';
+      head = `Change ${what} de tes ${n} ${enc.model || 'caissons'} pour des ${newD.model || '?'}`;
+      const more = oldD && newD.powerAesW > oldD.powerAesW ? `il encaisse ${newD.powerAesW} W au lieu de ${oldD.powerAesW} W` : '';
+      if (way === 'lf' && enc.id != null && fitOf(enc, newD) === 'other') why.push(`Ce HP n'est pas prévu par le plan (−${String(loss).replace('.', ',')} dB)${more ? `, mais ${more}` : ''}.`);
+      else if (more) why.push(more[0].toUpperCase() + more.slice(1) + '.');
+      if (oldD && newD.sensitivityDb != null && oldD.sensitivityDb != null && newD.sensitivityDb !== oldD.sensitivityDb) {
+        const d = newD.sensitivityDb - oldD.sensitivityDb;
+        why.push(`Sa sensibilité : ${d > 0 ? '+' : '−'}${f1(Math.abs(d))} dB.`);
+      }
+    } else if (o.kind === 'more') {
+      head = 'Ajoute ' + String(o.label).replace(/ de plus$/, '');
+      if (/^enclosure:/.test(o.key)) why.push('Il va sur la colonne la plus courte de ce modèle.');
+      else if (/^amplifier:/.test(o.key)) why.push('Il donne plus de puissance à tes caissons : le « Brancher tout » en alimente davantage, ou les pousse plus fort.');
+      else if (/^generator:/.test(o.key)) why.push('Il donne plus de courant à tes amplis.');
+    } else if (o.kind === 'new') {
+      head = `Ajoute ${o.label} (nouveau modèle)`;
+      why.push('Il va dans une nouvelle colonne, à droite du mur.');
+    } else {
+      head = 'Remplace ' + String(o.label).replace(' → ', ' par ');
+    }
+    if (o.spare > 0) why.push(`${o.spare} déjà dans ton garage, non payé${o.spare > 1 ? 's' : ''}.`);
+    if (o.locked && o.level) why.push(`Il faut le niveau ${o.level}.`);
+    if (o.newIssues && o.newIssues.length && ctx.issuesText) why.push(`À surveiller : ${ctx.issuesText({ issues: o.newIssues })}.`);
+    return { head, why: why.join(' ') };
+  }
+
+  const Lib = { GROUPS, groupOf, dockTarget, clampPanel, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -2417,7 +2469,10 @@ ${verdict}${extras}
 
   views.achats = async (el) => {
     el.innerHTML = `<h3>Quoi acheter pour ton mur</h3>
-<p class="muted">Essaie chaque achat possible sur ton mur : un caisson de plus, un autre modèle, d'autres haut-parleurs, un ampli, un processeur, un groupe. Chaque variante est branchée par le « Brancher tout » du jeu (prudent) et mesurée par son calcul, comme ton mur tel qu'il est : la différence est ce que l'achat rapporte. Rien n'est acheté ni modifié : tu achètes dans le magasin du jeu, puis « Branchement » trouve le meilleur câblage.</p>
+<p class="lead">Trouve ce qui fait jouer ton mur plus fort pour le moins cher.</p>
+${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de plus, un autre modèle, d'autres haut-parleurs (ceux du plan comme les « hors plan »), un ampli, un processeur, un groupe. Chaque variante est branchée par le « Brancher tout » du jeu (prudent) et mesurée par son calcul, comme ton mur tel qu'il est : la différence est ce que l'achat rapporte.</p>
+<p>Un gain se mesure seul : deux achats ensemble ne s'additionnent pas forcément (un ampli de plus n'aide que s'il y a des caissons à brancher dessus). Un caisson ajouté va sur sa colonne la plus courte, un nouveau modèle dans une colonne à droite. « Remplacer » compte le prix des neufs, pas la revente des anciens ; « Changer les HP » ne compte que les HP (les anciens retournent au garage, et le garage du jeu fait l'échange). Ce que ton garage a déjà en plus de ce mur n'est pas payé (s'il sert sur un autre mur, il faudra le racheter). Le jeu peut aussi demander un niveau pour certains achats, et de la place dans ton garage.</p>
+<p>Rien n'est acheté ni modifié : tu achètes dans le magasin du jeu, puis « Branchement » trouve le meilleur câblage.</p>`)}
 <div id="ac-form">Chargement de tes murs…</div><div id="ac-msg"></div><div id="ac-out"></div>`;
     const form = el.querySelector('#ac-form'), msg = el.querySelector('#ac-msg'), out = el.querySelector('#ac-out');
     const targets = await listTargets();
@@ -2465,7 +2520,7 @@ ${verdict}${extras}
         }
         const dPrice = findPricer(mods.G, cat);
         say(msg, '');
-        last = Object.assign(res, { target: t, boxes, owned, dPrice });
+        last = Object.assign(res, { target: t, boxes, owned, dPrice, cat, offPlanDb: Number((cfg.game || {})['sound.offPlanDb']) });
         render();
       } catch (e) {
         say(msg, esc(e.message), true);
@@ -2483,41 +2538,74 @@ ${verdict}${extras}
       if (last) render();
     };
 
-    // One table per kind of box: every low driver that goes in, loudest first.
-    function hpTables() {
+    const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
+    const gal = (c) => (c / 100).toLocaleString('fr-FR') + ' g';
+    const GROUP_OF = (o) => (o.kind === 'hp' ? 'hp' : /^enclosure:/.test(o.key) ? 'box' : /^amplifier:/.test(o.key) ? 'amp' : 'other');
+    const FILTERS = [['all', 'Tout'], ['box', 'Caissons'], ['hp', 'HP'], ['amp', 'Amplis'], ['other', 'Autres']];
+    let filter = 'all', sortBy = 'perK', openRow = null;
+
+    // Per kind of box on the wall: one sentence, then its drivers folded.
+    function hpBlock() {
       if (!last.boxes || !last.boxes.length) return '';
-      const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
       const FIT = { reference: 'celui du plan', compatible: 'prévu par le plan', other: 'hors plan', factory: 'd\'usine' };
-      return `<h4>Le meilleur HP pour chaque caisson du mur</h4><p class="muted">Tous les HP de grave qui se montent dans le caisson (même taille), lus sur sa fiche comme le fait le garage du jeu : la sensibilité du caisson bouge de l'écart entre le HP et celui du plan, moins la perte « hors plan » si le plan ne le cite pas ; la puissance est celle des HP additionnés. « Niveau max » = sensibilité + puissance en dB : un HP hors plan peut le monter quand même s'il encaisse plus. Ce niveau ne compte pas tes amplis : le tableau des achats plus haut, mesuré sur le mur branché, dit ce que ça rapporte vraiment.</p>`
-        + last.boxes.map((b) => {
-          const tr = (r) => {
-            const dk = gearKey('driver', r.driver.id), each = last.dPrice ? last.dPrice(dk) : null, need = b.n * r.count;
-            const have = last.owned ? last.owned[dk] || 0 : 0;
-            const cost = r.current ? 'monté' : each == null ? (have >= need ? 'déjà à toi' : 'pas en vente') : `${need} × ${(each / 100).toLocaleString('fr-FR')} g${have ? ` <span class="pill">${Math.min(have, need)} au garage</span>` : ''}`;
-            return `<tr${r.current ? ' style="font-weight:bold"' : ''}><td>${esc(r.driver.model)}${r.current ? ' <span class="pill">actuel</span>' : ''}</td><td class="${r.fit === 'other' ? 'warn' : 'muted'}">${FIT[r.fit] || r.fit}</td><td class="num">${fr(r.sensitivityDb, 1)} dB</td><td class="num">${fr(r.powerAesW, 0)} W</td><td class="num">${fr(r.impedanceOhm, 1)} Ω</td><td class="num"><b>${fr(r.maxSpl, 1)} dB</b></td><td class="num">${r.current ? '' : `${r.gain >= 0 ? '+' : '−'}${fr(Math.abs(r.gain), 1)} dB`}</td><td class="num">${cost}</td></tr>`;
-          };
-          return `<p><b>${esc(b.enc.model)}</b> <span class="muted">× ${b.n} sur le mur, ${b.rows[0].count} HP de grave chacun</span></p><div class="wrap"><table><thead><tr><th>HP de grave</th><th>Plan</th><th class="num">Sensibilité</th><th class="num">Puissance</th><th class="num">Impédance</th><th class="num">Niveau max</th><th class="num">vs actuel</th><th class="num">Pour ce mur</th></tr></thead><tbody>${b.rows.map(tr).join('')}</tbody></table></div>`;
-        }).join('');
+      const parts = last.boxes.map((b) => {
+        const cur = b.rows.find((r) => r.current), best = b.rows[0];
+        const sentence = !cur || best.current || best.maxSpl - cur.maxSpl < 0.05
+          ? `Pour tes ${esc(b.enc.model)}, ton HP actuel${cur ? ` (${esc(cur.driver.model)})` : ''} est déjà le meilleur.`
+          : `Pour tes ${esc(b.enc.model)}, le meilleur HP est le <b>${esc(best.driver.model)}</b> : ${fr(best.maxSpl, 1)} dB max, contre ${fr(cur.maxSpl, 1)} avec l'actuel (${esc(cur.driver.model)})${best.fit === 'other' ? ', même hors plan' : ''}.`;
+        const tr = (r) => {
+          const dk = gearKey('driver', r.driver.id), each = last.dPrice ? last.dPrice(dk) : null, need = b.n * r.count;
+          const have = last.owned ? last.owned[dk] || 0 : 0;
+          const cost = r.current ? 'monté' : each == null ? (have >= need ? 'déjà à toi' : 'pas en vente') : `${need} × ${(each / 100).toLocaleString('fr-FR')} g${have ? ` <span class="pill">${Math.min(have, need)} au garage</span>` : ''}`;
+          return `<tr${r.current ? ' style="font-weight:bold"' : ''}><td>${esc(r.driver.model)}${r.current ? ' <span class="pill">actuel</span>' : ''}</td><td class="${r.fit === 'other' ? 'warn' : 'muted'}">${FIT[r.fit] || r.fit}</td><td class="num">${fr(r.sensitivityDb, 1)} dB</td><td class="num">${fr(r.powerAesW, 0)} W</td><td class="num">${fr(r.impedanceOhm, 1)} Ω</td><td class="num"><b>${fr(r.maxSpl, 1)} dB</b></td><td class="num">${r.current ? '' : `${r.gain >= 0 ? '+' : '−'}${fr(Math.abs(r.gain), 1)} dB`}</td><td class="num">${cost}</td></tr>`;
+        };
+        const table = `<div class="wrap"><table><thead><tr><th>HP de grave</th><th>Plan</th><th class="num">Sensibilité</th><th class="num">Puissance</th><th class="num">Impédance</th><th class="num">Niveau max</th><th class="num">vs actuel</th><th class="num">Pour ce mur</th></tr></thead><tbody>${b.rows.map(tr).join('')}</tbody></table></div>`;
+        return `<p>${sentence}</p>${fold(`Voir les ${b.rows.length} HP qui vont dans les ${esc(b.enc.model)}`, table)}`;
+      });
+      return fold('Le meilleur HP pour chaque caisson', `<p class="muted">Lu sur la fiche de chaque caisson, comme le garage du jeu : la sensibilité bouge de l'écart entre le HP et celui du plan, moins ${fr(Number.isFinite(last.offPlanDb) ? last.offPlanDb : 3, 0)} dB « hors plan » ; la puissance est celle des HP additionnés ; « niveau max » = sensibilité + puissance en dB. Ce niveau ne compte pas tes amplis : le conseil plus haut, mesuré sur le mur branché, dit ce que ça rapporte vraiment.</p>${parts.join('')}`);
     }
 
     function render() {
-      const fr = (v, dg) => v.toLocaleString('fr-FR', { maximumFractionDigits: dg, minimumFractionDigits: dg });
-      const gal = (c) => (c / 100).toLocaleString('fr-FR') + ' g';
       const bv = form.querySelector('#ac-budget').value;
       const budget = bv === '' ? Infinity : +bv * 100;
       const showLocked = form.querySelector('#ac-locked').checked;
       const nLocked = last.options.filter((o) => o.locked && o.cents <= budget).length;
       const fits = last.options.filter((o) => o.cents <= budget && (showLocked || !o.locked));
-      const byValue = [...fits].sort((x, y) => y.perK - x.perK).slice(0, 25);
-      const byGain = [...fits].sort((x, y) => y.gain - x.gain || x.cents - y.cents).slice(0, 10);
-      const KIND = { more: 'ajout', new: 'nouveau', swap: 'remplacement', hp: 'changer les HP' };
-      const row = (o) => `<tr><td>${esc(o.label)}${o.spare ? ` <span class="pill">${o.spare} déjà dans ton garage, non payé${o.spare > 1 ? 's' : ''}</span>` : ''}${o.locked ? ` <span class="pill warn">niveau ${o.level}</span>` : ''}</td><td class="muted">${KIND[o.kind]}</td><td class="num">${o.cents > 0 ? gal(o.cents) : 'déjà à toi'}</td><td class="num"><b>+${fr(o.gain, 1)} dB</b></td><td class="num">${Number.isFinite(o.perK) ? fr(o.perK, 2) : '∞'}</td><td class="num">${fr(o.db, 1)} dB</td><td>${o.newIssues.length ? `<span class="warn">${esc(issuesText({ issues: o.newIssues }))}</span>` : ''}</td></tr>`;
-      const table = (list) => `<div class="wrap"><table><thead><tr><th>Achat</th><th></th><th class="num">Prix</th><th class="num">Gain</th><th class="num">dB pour 1 000 g</th><th class="num">Mur après</th><th>À surveiller</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`;
-      out.innerHTML = `<p class="muted">« ${esc(last.target.name)} » joue ${fr(last.base.db, 1)} dB à 10 m avec le « Brancher tout » du jeu. ${last.tried} achats essayés, ${last.options.length} le font jouer plus fort${budget < Infinity ? `, ${last.options.filter((o) => o.cents <= budget).length} dans ton budget` : ''}${nLocked && !showLocked ? ` (${nLocked} cachés : il faut un niveau plus haut que ton niveau ${last.myLevel})` : ''}.</p>`
-        + (fits.length ? `<h4>Le plus de dB pour ton argent</h4>${table(byValue)}<h4>Le plus gros gain${budget < Infinity ? ' dans ton budget' : ''}</h4>${table(byGain)}`
-          : '<p>Aucun achat dans ce budget ne fait jouer le mur plus fort.</p>')
-        + hpTables()
-        + `<p class="muted">Un gain se mesure seul : deux achats ensemble ne s'additionnent pas forcément (un ampli de plus n'aide que s'il y a des caissons à brancher dessus). Un caisson ajouté va sur sa colonne la plus courte, un nouveau modèle dans une colonne à droite. « Remplacement » compte le prix des neufs, pas la revente des anciens ; « changer les HP » ne compte que les HP (les anciens retournent au garage, et le garage du jeu fait l'échange) ; ce que ton garage a déjà en plus de ce mur n'est pas compté (s'il sert sur un autre mur, il faudra le racheter). Le jeu peut aussi demander un niveau pour certains achats, et de la place dans ton garage.</p>`;
+      const ctx = { cat: last.cat, offPlanDb: last.offPlanDb, issuesText };
+      const advice = pickAdvice(last.options, budget, showLocked);
+      const price = (o) => (o.cents > 0 ? gal(o.cents) : 'déjà à toi');
+      let card;
+      if (advice.length) {
+        card = answer({
+          title: `Mon conseil pour « ${esc(last.target.name)} » — il joue ${fr(last.base.db, 1)} dB à 10 m`,
+          lines: advice.map((o) => { const t = adviceText(o, ctx); return { head: esc(t.head), value: `+${fr(o.gain, 1)} dB · ${price(o)}`, why: esc(t.why) }; }),
+          note: 'Chaque gain est mesuré seul : deux conseils ensemble ne s\'additionnent pas forcément.',
+        });
+      } else {
+        const why = !last.options.length ? 'Aucun achat essayé ne le fait jouer plus fort : il est déjà au mieux de ce que le magasin propose.'
+          : budget <= 0 ? 'Ton budget est à 0 : mets un montant, ou vide la case pour voir sans limite.'
+          : nLocked && !showLocked && !last.options.some((o) => o.cents <= budget && !o.locked) ? `Ce qui marche demande un niveau plus haut que ton niveau ${last.myLevel} : coche la case pour le voir.`
+          : 'Ce qui le ferait jouer plus fort coûte plus que ton budget.';
+        card = answer({ title: `« ${esc(last.target.name)} » joue ${fr(last.base.db, 1)} dB à 10 m`, lines: [{ head: 'Aucun achat dans ce budget ne fait jouer ton mur plus fort.', why }] });
+      }
+      const list = fits.filter((o) => filter === 'all' || GROUP_OF(o) === filter)
+        .sort((x, y) => (sortBy === 'cents' ? x.cents - y.cents : sortBy === 'gain' ? y.gain - x.gain : y.perK - x.perK));
+      const th = (k, t) => `<th class="num sort" data-sort="${k}">${t}${sortBy === k ? ' ▾' : ''}</th>`;
+      const rows = list.map((o, i) => {
+        const t = adviceText(o, ctx);
+        const det = openRow === o ? `<tr><td colspan="4" class="muted" style="white-space:normal">${esc(t.why)}</td></tr>` : '';
+        return `<tr class="click" data-i="${i}"><td style="white-space:normal">${esc(t.head)}${o.locked ? ` <span class="pill warn">niveau ${o.level}</span>` : ''}</td><td class="num">${price(o)}</td><td class="num"><b>+${fr(o.gain, 1)} dB</b></td><td class="num">${Number.isFinite(o.perK) ? fr(o.perK, 2) : '∞'}</td></tr>${det}`;
+      }).join('');
+      const all = `<div class="row">${FILTERS.map(([k, t]) => `<button class="ghost${filter === k ? ' on' : ''}" data-filter="${k}"${filter === k ? ' style="border-color:#c4f82a;color:#fff"' : ''}>${t} (${k === 'all' ? fits.length : fits.filter((o) => GROUP_OF(o) === k).length})</button>`).join('')}</div>`
+        + (list.length ? `<div class="wrap"><table><thead><tr><th>Achat</th>${th('cents', 'Prix')}${th('gain', 'Gain')}${th('perK', 'dB pour 1 000 g')}</tr></thead><tbody>${rows}</tbody></table></div><p class="muted">Clique une ligne pour savoir pourquoi.</p>` : '<p class="muted">Rien dans cette catégorie.</p>');
+      const wasOpen = out.querySelector('details.all') && out.querySelector('details.all').open;
+      out.innerHTML = card
+        + `<p class="muted">${last.tried} achats essayés, ${last.options.length} font jouer le mur plus fort${budget < Infinity ? `, ${last.options.filter((o) => o.cents <= budget).length} dans ton budget` : ''}${nLocked && !showLocked ? ` (${nLocked} cachés : il faut un niveau plus haut que ton niveau ${last.myLevel})` : ''}.</p>`
+        + fold(`Tous les achats qui font jouer plus fort (${fits.length})`, all, wasOpen).replace('class="fold"', 'class="fold all"')
+        + hpBlock();
+      out.querySelectorAll('[data-filter]').forEach((b) => { b.onclick = () => { filter = b.dataset.filter; openRow = null; render(); }; });
+      out.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sortBy = b.dataset.sort; render(); }; });
+      out.querySelectorAll('tr[data-i]').forEach((r) => { r.onclick = () => { const o = list[+r.dataset.i]; openRow = openRow === o ? null : o; render(); }; });
     }
   };
 

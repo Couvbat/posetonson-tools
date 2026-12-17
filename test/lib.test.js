@@ -483,3 +483,20 @@ test('a moved panel stays on screen when the window shrinks', () => {
   assert.deepEqual(L.clampPanel({ x: 1500, y: 900 }, { w: 700, h: 900 }, { w: 1000, h: 800 }), { x: 880, y: 760 });
   assert.deepEqual(L.clampPanel({ x: -50, y: -10 }, { w: 700, h: 900 }, { w: 1000, h: 800 }), { x: 0, y: 0 });
 });
+
+test('the advice keeps the best value, and the biggest gain', () => {
+  const o = (label, cents, gain, extra = {}) => Object.assign({ label, cents, gain, perK: gain / (cents / 100000), locked: false }, extra);
+  const opts = [o('a', 100000, 1), o('b', 100000, 0.9), o('c', 100000, 0.8), o('big', 1000000, 3), o('lock', 1000, 5, { locked: true }), o('dear', 9e9, 9)];
+  assert.deepEqual(L.pickAdvice(opts, 2000000, false).map((x) => x.label), ['big', 'a', 'b']);
+  assert.deepEqual(L.pickAdvice(opts, 0, false), []);
+  assert.equal(L.pickAdvice(opts, Infinity, true)[0].label, 'dear');
+});
+
+test('an off-plan driver is explained in plain words', () => {
+  const cat = { drivers: [{ id: 103, model: '12-280/8-A', powerAesW: 280 }, { id: 201, model: 'WD12S351', powerAesW: 650 }],
+    enclosures: [{ id: 86, model: 'Planar BR', lfRefDriverId: 103, compatibleDriverIds: [], lfCount: 1 }] };
+  const t = L.adviceText({ kind: 'hp', key: 'driver:201:0:0:0', box: 'enclosure:86:201:0:0', from: 'enclosure:86:103:0:0', count: 6, gain: 2.62, db: 133.92, spare: 0, newIssues: [] }, { cat, baseDb: 131.3 });
+  assert.equal(t.head, 'Change les HP de tes 6 Planar BR pour des WD12S351');
+  assert.match(t.why, /^Ton mur passerait à 133,9 dB\./);
+  assert.match(t.why, /pas prévu par le plan \(−3 dB\), mais il encaisse 650 W au lieu de 280 W/);
+});
