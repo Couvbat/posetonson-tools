@@ -60,11 +60,20 @@ Les autres outils reçoivent le même traitement : leur résultat principal devi
 quelques phrases en tête (le meilleur câblage et ce qu'il rapporte, le prix du devis, le
 meilleur spot…), au choix du constructeur outil par outil.
 
+## Le bouton et le panneau
+
+- **Le bouton va dans la barre du jeu**, juste à gauche de l'icône du téléphone en haut à
+  droite (`header.gamebar`, avant `.phone-ctl`), à la même taille (36 px), pour ne plus
+  cacher les notifications. Le jeu redessine sa barre : le bouton y est remis dès qu'elle
+  change. Sur une page sans cette barre, il redevient le bouton flottant d'aujourd'hui.
+- **Le panneau se déplace** en le tirant par son en-tête ; sa place est retenue et il reste
+  dans l'écran. Un double-clic sur l'en-tête le remet à sa place de départ.
+
 ## Ce qui ne change pas
 
 - Ce que calculent les outils, et les garde-fous : rien n'est écrit dans le jeu sans un clic
   et une confirmation en deux temps ; le conseiller n'achète rien.
-- Le bouton flottant (déplaçable, double-clic pour le remettre), le panneau, le bouton ⇔.
+- Le bouton ⇔ qui élargit le panneau.
 - Les réglages déjà enregistrés de chaque outil (`store`) : mêmes clés.
 
 ## Approches envisagées
