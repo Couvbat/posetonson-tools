@@ -2011,7 +2011,7 @@ button:hover,button:focus-visible{border-color:#c4f82a;outline:none}
 
   views.devis = async (el) => {
     el.innerHTML = `<h3>Comparer les variantes d'une teuf</h3>
-<p class="lead">Dis quelle teuf attire le plus de monde pour ton argent : quel mur, quelle durée, annoncée ou pas.</p>
+<p class="lead">Dit quelle teuf attire le plus de monde pour ton argent : quel mur, quelle durée, annoncée ou pas.</p>
 ${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Compose ta soirée ». Rien n\'est lancé, rien n\'est payé. Le coût compte l\'essence de la route et du groupe, plus l\'usure du matos ; les locations déjà payées n\'y sont pas. « Teuf déjà en cours » veut seulement dire que tu ne peux pas la lancer maintenant : le devis reste juste.</p>')}
 <div id="dv-form">Chargement de tes spots…</div><div id="dv-msg"></div><div id="dv-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
@@ -2167,7 +2167,7 @@ ${howTo('<p>Chaque variante est un vrai devis du jeu, comme sur l\'écran « Com
    */
   views.styles = async (el) => {
     el.innerHTML = `<h3>Quels styles jouer</h3>
-<p class="lead">Dis quels styles de musique plairont le plus au public de ton spot.</p>
+<p class="lead">Dit quels styles de musique plairont le plus au public de ton spot.</p>
 ${howTo('<p>Pour un spot et une durée, le script demande au jeu la note de musique de chaque style seul, puis des meilleures combinaisons. Ce sont des devis : rien n\'est lancé. La note compte dans celle de la teuf ; le public attendu, lui, ne change pas avec les styles. « Public touché » : la part du public dont ces styles plaisent ; « en boucle » : la part du set entendue deux fois, faute de morceaux.</p>')}
 <div id="st-form">Chargement de tes spots…</div><div id="st-msg"></div><div id="st-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
@@ -2227,6 +2227,7 @@ ${howTo('<p>Pour un spot et une durée, le script demande au jeu la note de musi
         say(msg, esc(e.message), true);
       } finally {
         go.disabled = false;
+        if (rows.length) render();
       }
 
       function render() {
@@ -2270,7 +2271,7 @@ ${howTo('<p>Pour un spot et une durée, le script demande au jeu la note de musi
   const NPC_PRICE_CEILING = 5;
   views.buvette = async (el) => {
     el.innerHTML = `<h3>Ta buvette suffira-t-elle ?</h3>
-<p class="lead">Dis si ton stand a assez à boire pour ta teuf, et si tes prix ne font pas fuir.</p>
+<p class="lead">Dit si ton stand a assez à boire pour ta teuf, et si tes prix ne font pas fuir.</p>
 ${howTo(`<p>Le public attendu vient d'un devis du jeu ; ce qu'il boit, des réglages du jeu. Rien n'est acheté ni modifié.</p><p>Le maximum de boissons par personne vaut pour tous les stands de la teuf ensemble : si d'autres membres du sound posent leur stand, ils se partagent la demande. Les PNJ n'achètent plus rien à ${NPC_PRICE_CEILING} fois le prix de gros, et un prix excessif fait déjà perdre des ventes en dessous : le jeu conseille 2 fois. Le choix de la boisson par chaque visiteur n'est pas connu : la rupture est comptée sur toutes les boissons du stand ensemble.</p>`)}
 <div id="bv-form">Chargement de tes spots…</div><div id="bv-msg"></div><div id="bv-out"></div>`;
     const spots = (await loadSpots()).filter((s) => s.result);
@@ -3572,7 +3573,7 @@ ${howTo('<p>Les abonnés d\'une infoline sont rangés par cases d\'un demi-degr�
   const SEASON_FR = { spring: 'printemps', summer: 'été', autumn: 'automne', winter: 'hiver' };
 
   views.meteo = async (el) => {
-    el.innerHTML = `<h3>Météo de tes spots</h3><p class="lead">Dis quand il fera sec et doux sur tes spots, pour caler ta teuf.</p><div id="mt-out">Chargement…</div>`;
+    el.innerHTML = `<h3>Météo de tes spots</h3><p class="lead">Dit quand il fera sec et doux sur tes spots, pour caler ta teuf.</p><div id="mt-out">Chargement…</div>`;
     await loadSpots();
     const zones = new Map();
     for (const s of data.spots) {
@@ -3653,7 +3654,7 @@ ${here.days.map((d) => `<tr><td style="text-align:left">${esc(new Date(d.fromMs)
 <p class="lead">Dit ce que le jeu a changé dans ses réglages depuis ta dernière visite.</p>
 ${(() => { const fresh = hist.filter((h) => !h.seen); const n = fresh.reduce((a, h) => a + h.changes.length, 0);
       return answer({ title: n ? `${n} réglage${n > 1 ? 's' : ''} changé${n > 1 ? 's' : ''} depuis ta dernière visite` : 'Rien de nouveau',
-        lines: n ? fresh.flatMap((h) => h.changes).slice(0, 3).map((c) => ({ head: esc(c.k), value: `${fmt(c.was)} → ${fmt(c.now)}`, why: '' })) : [{ head: `Aucun changement depuis ${snap ? 'le ' + esc(when(snap.at)) : 'la première visite'}.`, why: '' }],
+        lines: n ? fresh.flatMap((h) => h.changes).slice(0, 3).map((c) => ({ head: esc(c.k), value: `${fmt(c.was)} → ${fmt(c.now)}`, why: '' })) : [{ head: 'Aucun réglage du jeu n\'a changé.', why: snap ? `Dernière comparaison : ${esc(when(snap.at))}.` : '' }],
         note: n > 3 ? 'Le reste est plus bas.' : '' }); })()}
 ${howTo(`<p>À chaque ouverture du jeu, le script relit les ${snap ? Object.keys(snap.flat).length : 'quelque 900'} réglages du jeu et les compare à ta visite précédente. La documentation garde parfois d'anciens chiffres : ici, ce sont ceux qui comptent vraiment.</p>`)}
 ${hist.length ? fold(`L'historique des changements (${hist.length})`, hist.map((h) => `<div class="msg"><b>${esc(when(h.at))}</b> <span class="muted">depuis le ${esc(when(h.since))}</span>${h.seen ? '' : ' <span class="pill good">nouveau</span>'}

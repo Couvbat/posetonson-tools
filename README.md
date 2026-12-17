@@ -4,7 +4,7 @@ Un script Tampermonkey pour [Pose ton son](https://posetonson.com/jeu). Il ajout
 en haut à droite, juste à côté du téléphone du jeu (sur la carte comme en teuf), qui ouvre la
 boîte à outils. Si le jeu n'affiche pas de téléphone, le bouton flotte en haut au centre.
 Le panneau se déplace en le tirant par son titre et garde sa place ; un double-clic sur le
-titre le remet à droite.
+titre le remet à sa place.
 
 Les dix outils sont rangés en quatre rubriques : **Mon mur** (Branchement, Achats, Devis),
 **Ma teuf** (Styles, Buvette, Météo), **Trouver un spot** (Spots, Oasis, Zones) et **Veille**.
