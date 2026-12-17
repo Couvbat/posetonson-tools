@@ -3346,9 +3346,9 @@ ${howTo('<p>Le script cherche les spots avec les règles de la fiche du jeu : le
 <div class="row"><label>Zone ${sel('oa-zone', [['view', 'la vue'], ...[5, 10, 20, 30, 50].map((k) => [k, `à ${k} km de chez moi`])], opt.zone)}</label><label>Classer par ${sel('oa-sort', [['pub', 'public gardé'], ['home', 'proximité de chez moi'], ['mix', 'compromis']], opt.sort)}</label></div>
 <div class="row"><label><input type="checkbox" id="oa-layer"${opt.layer ? ' checked' : ''}> Calque des zones</label><span class="muted">${SPOT_BANDS.map(([, c, , t]) => `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${c};margin:0 4px 0 8px"></span>${t}`).join('')} · plus pâle : plainte possible avec ton mur. Toujours affiché sur les cases déjà analysées.</span></div>
 <div class="row"><button class="go" id="oa-go">Analyser</button><button class="ghost" id="oa-stop" style="display:none">Arrêter</button><button class="ghost" id="oa-clear">Effacer de la carte</button><button class="ghost" id="oa-home">Chez moi = centre de la carte</button><span class="muted" id="oa-area"></span></div>
-<details id="oa-srv"><summary>Analyses gardées (sur ton PC ou partagées avec le groupe)</summary>
-<p class="muted">Sur ton PC : lance <code>node serveur-grille.js</code> dans le dossier du script, chaque case analysée est alors enregistrée dans <code>grille/</code>. Avec le groupe : mets l'adresse et la clé du serveur du groupe, chaque case analysée par l'un sert à tous, et les cases des autres s'affichent sur ta carte. Dans les deux cas, une case est relue de là la fois suivante, sans repasser par OpenStreetMap. Sans lui, chaque case de 0,25° (environ 28 × 19 km) est téléchargée depuis OpenStreetMap puis gardée 60 jours. Une case n'est téléchargée qu'une fois.</p>
-<div class="row"><label>Adresse <input id="oa-url" placeholder="${GRID_LOCAL}" value="${esc(gridBase())}" style="width:18em"></label><label>Clé <input id="oa-key" type="password" placeholder="aucune sur ton PC" value="${esc(store.get('gridKey', '') || '')}" style="width:10em" autocomplete="off"></label><button class="ghost" id="oa-test">Tester</button><button class="ghost" id="oa-seen">Voir mes cases (spots)</button><button class="ghost" id="oa-flush">Vider le cache du navigateur</button></div><div id="oa-srv-msg"></div></details>
+<details id="oa-srv"><summary>Analyses partagées avec le groupe</summary>
+<p class="muted">Mets l'adresse et la clé du serveur du groupe : chaque case analysée par l'un sert à tous, et les cases des autres s'affichent sur ta carte, sans repasser par OpenStreetMap. Sans serveur, chaque case de 0,25° (environ 28 × 19 km) est téléchargée depuis OpenStreetMap puis gardée 60 jours. Une case n'est téléchargée qu'une fois.</p>
+<div class="row"><label>Adresse <input id="oa-url" placeholder="${GRID_LOCAL}" value="${esc(gridBase())}" style="width:18em"></label><label>Clé <input id="oa-key" type="password" placeholder="clé du groupe" value="${esc(store.get('gridKey', '') || '')}" style="width:10em" autocomplete="off"></label><button class="ghost" id="oa-test">Tester</button><button class="ghost" id="oa-seen">Voir mes cases (spots)</button><button class="ghost" id="oa-flush">Vider le cache du navigateur</button></div><div id="oa-srv-msg"></div></details>
 <div id="oa-msg"></div><div id="oa-out"></div>`;
     const $ = (s) => el.querySelector(s);
     const map = getMap();
@@ -3580,7 +3580,7 @@ ${howTo('<p>Le script cherche les spots avec les règles de la fiche du jeu : le
         if (saveErr || (!meta && need.length)) $('#oa-srv').open = true;
         if (saveErr) say($('#oa-srv-msg'), `Pas enregistré sur le serveur de grille : ${esc(saveErr)}`, true);
         else if (saved) say($('#oa-srv-msg'), `${saved} case${saved > 1 ? 's' : ''} enregistrée${saved > 1 ? 's' : ''} ${meta && meta.local === false ? 'sur le serveur du groupe' : 'dans le dossier du projet'}.`);
-        else if (!meta && need.length) say($('#oa-srv-msg'), gridBase() === GRID_LOCAL ? 'Serveur local arrêté : ces cases restent gardées dans le navigateur seulement. Lance node serveur-grille.js pour les garder dans le dossier du projet.' : 'Serveur du groupe injoignable : ces cases restent gardées dans le navigateur seulement.');
+        else if (!meta && need.length) say($('#oa-srv-msg'), gridBase() === GRID_LOCAL ? 'Aucun serveur du groupe relié : ces cases restent gardées dans le navigateur seulement.' : 'Serveur du groupe injoignable : ces cases restent gardées dans le navigateur seulement.');
         if (!last || last.box !== box) { home = await homeOf(); last = { box, home, checks: store.get('oasisChecks', {}) }; }
         const stopNote = missing ? msg.innerHTML : '';
         say(msg, 'Classement…');
@@ -3666,7 +3666,7 @@ ${howTo('<p>Le script cherche les spots avec les règles de la fiche du jeu : le
         const meta = await gridServerMeta(true);
         drawSaved(meta);
         say(sm, `Joint : ${(meta.tiles || 0).toLocaleString('fr-FR')} cases gardées${meta.dir ? ` dans ${esc(meta.dir)}` : meta.local === false ? ' sur le serveur du groupe' : ''}, encadrées en bleu sur la carte (pointillés : gardées dans ce navigateur seulement). « Voir mes cases » affiche leurs spots, sans rien télécharger.`);
-      } catch (e) { say(sm, `${esc(e.message)}. ${gridBase() === GRID_LOCAL ? 'Lance node serveur-grille.js dans le dossier du script.' : 'Vérifie l\'adresse et la clé du serveur du groupe.'}`, true); }
+      } catch (e) { say(sm, `${esc(e.message)}. ${gridBase() === GRID_LOCAL ? 'Mets l\'adresse et la clé du serveur du groupe.' : 'Vérifie l\'adresse et la clé du serveur du groupe.'}`, true); }
     };
     // The spots of every tile analysed so far, straight away: nothing is
     // downloaded, the tiles between them simply count as not loaded.

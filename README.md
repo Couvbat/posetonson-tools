@@ -43,7 +43,7 @@ depuis OpenStreetMap, ce qui prend une quarantaine de secondes. Sans rien instal
 reste 60 jours dans le navigateur. Pour la garder pour de bon :
 
 - **Avec le groupe** : mets l'adresse et la clé du serveur du groupe dans Oasis →
-  « Analyses gardées », puis « Tester ». Ce que l'un analyse s'affiche chez tous. Pour
+  « Analyses partagées avec le groupe », puis « Tester ». Ce que l'un analyse s'affiche chez tous. Pour
   héberger ce serveur sur un NAS, voir [nas/README.md](nas/README.md).
 - **Sur ton PC seulement** : installe [Node.js](https://nodejs.org/) (version 20 ou plus),
   télécharge ce dépôt, puis lance dans son dossier :
@@ -99,7 +99,7 @@ reste 60 jours dans le navigateur. Pour la garder pour de bon :
   l'enregistrement (sur ton PC et sur un serveur de groupe à clé) dans Node avec le vrai serveur ;
   pas encore les deux ensemble dans Tampermonkey (la page du jeu bloque ces adresses pour un
   script de test ; Tampermonkey, lui, passe outre). Si l'enregistrement échoue, la section
-  « Analyses gardées » de l'onglet dit pourquoi.
+  « Analyses partagées avec le groupe » de l'onglet dit pourquoi.
 - **Zones** : le script retrouve la carte du jeu dans ses composants internes. Une mise
   à jour du jeu peut casser ce lien ; l'onglet le dit alors, et le reste marche toujours.
 - Le facteur village `max(0,15 ; 1 − km/30)` et la grille d'abonnés viennent des

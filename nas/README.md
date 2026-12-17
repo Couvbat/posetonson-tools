@@ -66,7 +66,7 @@ Il n'envoie que les cases que le serveur n'a pas encore. Tu peux le relancer san
 
 ## Relier le script
 
-Dans le jeu, ouvre la boîte à outils, puis Trouver un spot → Oasis → « Analyses gardées ».
+Dans le jeu, ouvre la boîte à outils, puis Trouver un spot → Oasis → « Analyses partagées avec le groupe ».
 Mets l'adresse (`https://grille.<ton domaine>`) et la clé, puis clique sur « Tester ».
 La première fois, Tampermonkey demande d'autoriser ce domaine : accepte (« Toujours autoriser
 le domaine »).

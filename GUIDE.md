@@ -87,7 +87,7 @@ C'est **facultatif** : sans lui, Oasis marche, mais chaque zone met environ 40 s
 s'analyser la première fois.
 
 1. Dans la boîte à outils, clique sur **Trouver un spot**, puis sur la pastille **Oasis**.
-2. En bas, ouvre la section **« Analyses gardées (sur ton PC ou partagées avec le groupe) »**.
+2. En bas, ouvre la section **« Analyses partagées avec le groupe »**.
 3. Dans **Adresse**, efface ce qui est écrit et colle l'adresse que Jules t'a envoyée.
    Elle commence par `https://`.
 4. Dans **Clé**, colle la clé que Jules t'a envoyée.
