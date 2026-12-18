@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pose ton son : boîte à outils
 // @namespace    posetonson-tools
-// @version      0.17.2
+// @version      0.17.3
 // @description  Devis comparés, branchement optimisé, styles, buvette, veille des réglages, tableau des spots, chasseur d'oasis et zones vides, zones d'abonnés et météo. Lit et calcule ; n'enregistre un câblage que si tu le confirmes.
 // Every page of the game, so a reload anywhere in it brings the toolbox back
 // (the site's other pages, sign-in, images and admin, are left alone).
@@ -1311,6 +1311,18 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
    * sensitivity counts only through the wall's own calculation (a head's
    * high driver), which the wall advisor measures.
    */
+  /*
+   * The level a purchase asks for. The game counts the low driver mounted in
+   * a box: re-equipped louder, the box needs the level of what it becomes
+   * (12WO100 in a Planar BR: level 6, the driver alone 1). So a driver swap
+   * needs the most of the driver's level and the new box's.
+   */
+  function purchaseLevel(c, need) {
+    if (!need) return null;
+    const lv = [c.key, c.box].filter(Boolean).map((k) => need(k)).filter(Number.isFinite);
+    return lv.length ? Math.max(...lv) : null;
+  }
+
   function bestDrivers(cat, enc, spec, cur) {
     const drivers = cat.drivers || [];
     const byId = (id) => drivers.find((d) => d.id === id) || null;
@@ -1323,11 +1335,15 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
       if (!driverFits(enc, 'lf', d)) continue;
       const s = spec(enc, d, lfRef, hf, mf);
       if (!s) continue;
-      rows.push({ driver: d, fit: s.fit, sensitivityDb: s.sensitivityDb, powerAesW: s.powerAesW, impedanceOhm: s.impedanceOhm, maxSpl: maxSplOf(s), current: d.id === curLf, count: wayCount(enc, 'lf') });
+      rows.push({ driver: d, fit: s.fit, sensitivityDb: s.sensitivityDb, powerAesW: s.powerAesW, impedanceOhm: s.impedanceOhm, maxSpl: maxSplOf(s), cappedDb: Number(s.cappedDb) || 0, current: d.id === curLf, count: wayCount(enc, 'lf') });
     }
     const now = rows.find((r) => r.current);
     for (const r of rows) r.gain = now ? r.maxSpl - now.maxSpl : 0;
-    return rows.sort((a, b) => b.maxSpl - a.maxSpl || a.impedanceOhm - b.impedanceOhm);
+    // The game caps what a swapped low driver adds (sound.driverSwapMaxDb),
+    // so several reach the same level: the cheaper of them first.
+    const tenth = (v) => Math.round(v * 10);
+    const eur = (r) => (Number.isFinite(r.driver.priceEur) ? r.driver.priceEur : Infinity);
+    return rows.sort((a, b) => tenth(b.maxSpl) - tenth(a.maxSpl) || eur(a) - eur(b) || a.impedanceOhm - b.impedanceOhm);
   }
 
   /*
@@ -1511,7 +1527,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
       if (m && m.db > base.db + 0.05) {
         const spare = owned ? Math.max(0, (owned[c.key] || 0) - [...pieces, ...items].filter((p) => p.key === c.key).length) : 0;
         const had = new Set(base.issues.map((x) => x.code));
-        const need = lv.need ? lv.need(c.key) : null;
+        const need = purchaseLevel(c, lv.need);
         // Spares in the garage are not bought again: only the rest is paid.
         const used = Math.min(spare, c.count), cents = Math.round((c.cents / c.count) * (c.count - used));
         const gain = m.db - base.db;
@@ -1520,7 +1536,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
       }
       if (now() - tick > 30) { if (progress) progress(`${i + 1} achats essayés sur ${cands.length}…`, ((i + 1) / cands.length) * 100); if (breathe) await breathe(); tick = now(); }
     }
-    return { base, tried: cands.length, options: out, myLevel };
+    return { base, tried: cands.length, options: out, myLevel, need: lv.need || null };
   }
 
   /*
@@ -1995,7 +2011,7 @@ node["place"~"^(city|town|village)$"](${box(p.place)});out qt;`;
     return { head, why: why.join(' ') };
   }
 
-  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, polishStacks, tuneOptions, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
+  const Lib = { canDrive, canTow, towLicence, coupleVehicles, vehicleOptions, stackLayout, bestStack, polishStacks, tuneOptions, purchaseLevel, GROUPS, groupOf, dockTarget, clampPanel, wiringVerdict, draftBlocks, samePlan, ampFixes, loadGameModulesWith, mergeHistory, donationPerHead, forecastGain, pickAdvice, adviceText, planText, planFingerprint, withWiring, distM, segDistM, villeFactor, verdictOf, subCell, subWindow, wxZone, flatten, diffConfig, makeIndex, GRID, tileOf, tileKey, tileBox, tilesIn, tilePad, accessClass, overpassQuery, joinRings, polyOf, parseOverpass, fillPolys, computeTileSteps, computeTile, encodeTile, decodeTile, tileCell, spotRules, carryM, judgeCell, rankSpots, makeWireLib, makeModuleLoader, gameModuleUrls, bindGame, optimiseWall, findPricer, adviseWall, gearKey, findLevels, driverFits, findCabSpec, bestDrivers, rankVariants, pickVariants };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Lib;
     return;
@@ -3299,11 +3315,11 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
           const cur = parseGearKey(k), enc = (cat.enclosures || []).find((e) => e.id === cur.itemId);
           if (!enc || enc.factoryFitted) continue;
           const rows = bestDrivers(cat, enc, spec, cur);
-          if (rows.length > 1) boxes.push({ enc, n: here.plan.pieces.filter((p) => p.key === k).length, rows });
+          if (rows.length > 1) boxes.push({ enc, cur, n: here.plan.pieces.filter((p) => p.key === k).length, rows });
         }
         const dPrice = findPricer(mods.G, cat);
         say(msg, '');
-        last = Object.assign(res, { target: t, boxes, owned, dPrice, cat, offPlanDb: Number((cfg.game || {})['sound.offPlanDb']) });
+        last = Object.assign(res, { target: t, boxes, owned, dPrice, cat, offPlanDb: Number((cfg.game || {})['sound.offPlanDb']), swapMaxDb: Number((cfg.game || {})['sound.driverSwapMaxDb']) });
         render();
       } catch (e) {
         say(msg, esc(e.message), true);
@@ -3336,20 +3352,28 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
       if (!last.boxes || !last.boxes.length) return '';
       const FIT = { reference: 'celui du plan', compatible: 'prévu par le plan', other: 'hors plan', factory: 'd\'usine' };
       const parts = last.boxes.map((b) => {
-        const cur = b.rows.find((r) => r.current), best = b.rows[0];
-        const sentence = !cur || best.current || best.maxSpl - cur.maxSpl < 0.05
+        // The level of the box once re-equipped: the game asks for it.
+        const lvOf = (r) => (last.need ? last.need(gearKey('enclosure', b.enc.id, r.driver.id, b.cur.mfDriverId, b.cur.hfDriverId)) : null);
+        const locked = (r) => !r.current && last.myLevel != null && Number.isFinite(lvOf(r)) && lvOf(r) > last.myLevel;
+        const cur = b.rows.find((r) => r.current), best = b.rows[0], mine = b.rows.find((r) => !locked(r));
+        const better = (r) => r && cur && !r.current && r.maxSpl - cur.maxSpl >= 0.05;
+        let sentence = !cur || !better(best)
           ? `Pour tes ${esc(b.enc.model)}, ton HP actuel${cur ? ` (${esc(cur.driver.model)})` : ''} est déjà le meilleur.`
           : `Pour tes ${esc(b.enc.model)}, le meilleur HP est le <b>${esc(best.driver.model)}</b> : ${fr(best.maxSpl, 1)} dB max, contre ${fr(cur.maxSpl, 1)} avec l'actuel (${esc(cur.driver.model)})${best.fit === 'other' ? ', même hors plan' : ''}.`;
+        if (better(best) && locked(best)) {
+          sentence += ` Mais tes ${esc(b.enc.model)} ainsi équipés demandent le niveau ${lvOf(best)} (tu es niveau ${last.myLevel}).`
+            + (better(mine) ? ` À ton niveau, le meilleur est le <b>${esc(mine.driver.model)}</b> : ${fr(mine.maxSpl, 1)} dB max.` : ' À ton niveau, ton HP actuel reste le meilleur.');
+        }
         const tr = (r) => {
           const dk = gearKey('driver', r.driver.id), each = last.dPrice ? last.dPrice(dk) : null, need = b.n * r.count;
           const have = last.owned ? last.owned[dk] || 0 : 0;
           const cost = r.current ? 'monté' : each == null ? (have >= need ? 'déjà à toi' : 'pas en vente') : `${need} × ${(each / 100).toLocaleString('fr-FR')} g${have ? ` <span class="pill">${Math.min(have, need)} au garage</span>` : ''}`;
-          return `<tr${r.current ? ' style="font-weight:bold"' : ''}><td>${esc(r.driver.model)}${r.current ? ' <span class="pill">actuel</span>' : ''}</td><td class="${r.fit === 'other' ? 'warn' : 'muted'}">${FIT[r.fit] || r.fit}</td><td class="num">${fr(r.sensitivityDb, 1)} dB</td><td class="num">${fr(r.powerAesW, 0)} W</td><td class="num">${fr(r.impedanceOhm, 1)} Ω</td><td class="num"><b>${fr(r.maxSpl, 1)} dB</b></td><td class="num">${r.current ? '' : `${r.gain >= 0 ? '+' : '−'}${fr(Math.abs(r.gain), 1)} dB`}</td><td class="num">${cost}</td></tr>`;
+          return `<tr${r.current ? ' style="font-weight:bold"' : ''}><td>${esc(r.driver.model)}${r.current ? ' <span class="pill">actuel</span>' : ''}${locked(r) ? ` <span class="pill warn">niveau ${lvOf(r)}</span>` : ''}${r.cappedDb > 0.05 ? ' <span class="pill">plafonné</span>' : ''}</td><td class="${r.fit === 'other' ? 'warn' : 'muted'}">${FIT[r.fit] || r.fit}</td><td class="num">${fr(r.sensitivityDb, 1)} dB</td><td class="num">${fr(r.powerAesW, 0)} W</td><td class="num">${fr(r.impedanceOhm, 1)} Ω</td><td class="num"><b>${fr(r.maxSpl, 1)} dB</b></td><td class="num">${r.current ? '' : `${r.gain >= 0 ? '+' : '−'}${fr(Math.abs(r.gain), 1)} dB`}</td><td class="num">${cost}</td></tr>`;
         };
         const table = `<div class="wrap"><table><thead><tr><th>HP de grave</th><th>Plan</th><th class="num">Sensibilité</th><th class="num">Puissance</th><th class="num">Impédance</th><th class="num">Niveau max</th><th class="num">vs actuel</th><th class="num">Pour ce mur</th></tr></thead><tbody>${b.rows.map(tr).join('')}</tbody></table></div>`;
         return `<p>${sentence}</p>${fold(`Voir les ${b.rows.length} HP qui vont dans les ${esc(b.enc.model)}`, table)}`;
       });
-      return fold('Le meilleur HP pour chaque caisson', `<p class="muted">Lu sur la fiche de chaque caisson, comme le garage du jeu : la sensibilité bouge de l'écart entre le HP et celui du plan, moins ${fr(Number.isFinite(last.offPlanDb) ? last.offPlanDb : 3, 0)} dB « hors plan » ; la puissance est celle des HP additionnés ; « niveau max » = sensibilité + puissance en dB. Ce niveau ne compte pas tes amplis : le conseil plus haut, mesuré sur le mur branché, dit ce que ça rapporte vraiment.</p>${parts.join('')}`);
+      return fold('Le meilleur HP pour chaque caisson', `<p class="muted">Lu sur la fiche de chaque caisson, comme le garage du jeu : la sensibilité bouge de l'écart entre le HP et celui du plan, moins ${fr(Number.isFinite(last.offPlanDb) ? last.offPlanDb : 3, 0)} dB « hors plan » ; la puissance est celle des HP additionnés ; « niveau max » = sensibilité + puissance en dB, et le jeu plafonne ce qu'un HP changé apporte à ${fr(Number.isFinite(last.swapMaxDb) ? last.swapMaxDb : 2.5, 1)} dB au plus (« plafonné ») : plusieurs HP finissent au même niveau, le moins cher passe devant. Un caisson rééquipé plus fort demande le niveau de ce qu'il devient (« niveau N » quand c'est plus que le tien). Ce niveau ne compte pas tes amplis : le conseil plus haut, mesuré sur le mur branché, dit ce que ça rapporte vraiment.</p>${parts.join('')}`);
     }
 
     function render() {
@@ -3369,10 +3393,15 @@ ${howTo(`<p>Le script essaie chaque achat possible sur ton mur : un caisson de p
           note: (last.tuned ? 'Gains mesurés sur ton mur réglé comme Branchement (ou ton câblage s\'il est plus fort), après avoir réglé le mur avec l\'achat de la même façon. ' : '') + 'Chaque gain est mesuré seul : deux conseils ensemble ne s\'additionnent pas, achète-en un puis relance la recherche.',
         });
       } else {
+        // The card cites measured gains only: say why none is left.
+        const inBudget = (o) => o.cents <= budget;
+        const lockedSure = last.options.filter((o) => inBudget(o) && o.locked).length;
+        const guesses = last.options.filter((o) => inBudget(o) && !o.locked && !o.tuned).length;
         const why = !last.options.length ? 'Aucun achat essayé ne le fait jouer plus fort : il est déjà au mieux de ce que le magasin propose.'
           : budget <= 0 ? 'Ton budget est à 0 : mets un montant, ou vide la case pour voir sans limite.'
-          : nLocked && !showLocked && !last.options.some((o) => o.cents <= budget && !o.locked) ? `Ce qui marche demande un niveau plus haut que ton niveau ${last.myLevel} : coche la case pour le voir.`
-          : 'Ce qui le ferait jouer plus fort coûte plus que ton budget.';
+          : [lockedSure && !showLocked ? `${lockedSure > 1 ? `${lockedSure} achats dans ton budget le font` : 'Un achat dans ton budget le fait'} mais demande${lockedSure > 1 ? 'nt' : ''} un niveau plus haut que ton niveau ${last.myLevel} : coche la case pour ${lockedSure > 1 ? 'les' : 'le'} voir.` : '',
+            guesses ? `Il reste ${guesses} achat${guesses > 1 ? 's' : ''} « estimé${guesses > 1 ? 's' : ''} » dans la liste (des amplis surtout) : ceux du même genre que j'ai réglés n'apportaient rien.` : '',
+            !lockedSure && !guesses ? 'Ce qui le ferait jouer plus fort coûte plus que ton budget.' : ''].filter(Boolean).join(' ');
         card = answer({ title: `« ${esc(last.target.name)} » joue ${fr(last.base.db, 1)} dB à 10 m`, lines: [{ head: 'Aucun achat dans ce budget ne fait jouer ton mur plus fort.', why }] });
       }
       const list = fits.filter((o) => filter === 'all' || GROUP_OF(o) === filter)

@@ -831,3 +831,21 @@ test('purchases are ranked by what they gain once the wall is tuned', async () =
   assert.equal(r2.base, null);
   assert.equal(r2.options[0].gain, 1);
 });
+
+test('a purchase needs the level of what it turns the box into', () => {
+  const need = (k) => ({ 'driver:23:0:0:0': 1, 'enclosure:86:23:0:0': 6, 'enclosure:86:103:0:0': 4 })[k] ?? null;
+  assert.equal(L.purchaseLevel({ key: 'driver:23:0:0:0', box: 'enclosure:86:23:0:0' }, need), 6, 'the box re-equipped, not the driver');
+  assert.equal(L.purchaseLevel({ key: 'enclosure:86:103:0:0' }, need), 4);
+  assert.equal(L.purchaseLevel({ key: 'amplifier:9:0:0:0' }, need), null);
+  assert.equal(L.purchaseLevel({ key: 'driver:23:0:0:0', box: 'enclosure:86:23:0:0' }, null), null);
+});
+
+test('drivers that reach the game cap tie: the cheaper one first', () => {
+  const enc = { id: 1, lfCount: 2, lfRefDriverId: 10, compatibleDriverIds: [], lfSizeIn: 12, sensitivityDb: 100 };
+  const d = (id, priceEur) => ({ id, model: 'D' + id, sizeIn: 12, kind: 'woofer', sensitivityDb: 95, powerAesW: 500, impedanceOhm: 8, priceEur });
+  const cat = { drivers: [d(10, 50), d(11, 300), d(12, 120)] };
+  const spec = (e, dv) => ({ fit: dv.id === 10 ? 'reference' : 'other', sensitivityDb: dv.id === 10 ? 100 : 102, powerAesW: 1000, impedanceOhm: 4, cappedDb: dv.id === 10 ? 0 : 1.2 });
+  const rows = L.bestDrivers(cat, enc, spec, { lfDriverId: 10 });
+  assert.deepEqual(rows.map((r) => r.driver.id), [12, 11, 10]);
+  assert.equal(rows[0].cappedDb, 1.2);
+});
